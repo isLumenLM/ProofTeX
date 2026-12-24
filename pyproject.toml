@@ -1,0 +1,42 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "prooftex"
+dynamic = ["version"]
+description = "和 AI 一起写 LaTeX 论文：在 PDF 上批注，AI 用命令行读取并修改，逐处查看与取舍"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md", "prooftex/web/vendor/pdfjs/LICENSE", "prooftex/web/vendor/pdfjs/*/LICENSE*"]
+authors = [{ name = "isLumenLM" }]
+keywords = ["latex", "pdf", "annotation", "writing", "ai", "synctex", "latexdiff"]
+classifiers = [
+  "Environment :: Web Environment",
+  "Intended Audience :: Science/Research",
+  "Natural Language :: Chinese (Simplified)",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Topic :: Text Processing :: Markup :: LaTeX",
+]
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/isLumenLM/ProofTeX"
+Issues = "https://github.com/isLumenLM/ProofTeX/issues"
+
+[project.scripts]
+prooftex = "prooftex.cli:main"
+
+[tool.setuptools]
+packages = ["prooftex"]
+
+[tool.setuptools.dynamic]
+version = { attr = "prooftex.__version__" }
+
+[tool.setuptools.package-data]
+prooftex = ["web/*", "web/vendor/**/*", "sample/*", "sample/figures/*", "sample/sections/*"]
+
+[tool.setuptools.exclude-package-data]
+prooftex = ["sample/build/*", "sample/*.log"]

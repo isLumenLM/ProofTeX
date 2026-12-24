@@ -1,0 +1,28 @@
+% ProofTeX 合成测试稿件 —— 全部内容为虚构，不含任何真实稿件。
+% 编译：latexmk（见 latexmkrc，XeLaTeX + SyncTeX，禁用 shell escape）
+\documentclass[11pt]{article}
+\usepackage[UTF8,fontset=fandol]{ctex}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage[numbers]{natbib}
+\usepackage{hyperref}
+
+\title{A Synthetic Study of Toy Classifiers\\合成玩具分类器研究}
+\author{ProofTeX Test Author}
+\date{}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+This document is a synthetic fixture for ProofTeX.
+本文是 ProofTeX 的合成测试稿件，所有数字均为虚构。
+\end{abstract}
+
+\input{sections/intro}
+\input{sections/method}
+
+\bibliographystyle{plainnat}
+\bibliography{references}
+\end{document}

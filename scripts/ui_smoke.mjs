@@ -1,0 +1,1226 @@
+// 阅读页冒烟测试：在本机启动 ProofTeX 服务和无头 Edge/Chrome，用 DevTools 协议模拟真实鼠标操作。
+// 只访问 127.0.0.1；浏览器使用临时配置目录并关闭同步、扩展和后台联网。不需要安装任何 npm 包（Node ≥ 22）。
+//
+// 用法（Windows）：
+//   set PROOFTEX_PYTHON=C:\path\to\python.exe
+//   set PROOFTEX_BROWSER=C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe
+//   node scripts\ui_smoke.mjs        四个部分同时运行；加 1 到 4 只运行其中一部分
+// 产物：.tmp-ui/shots/*.png 截图与 result-*.json；其余临时文件在结束时删除。
+import http from "node:http";
+import { spawn, spawnSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const PY = process.env.PROOFTEX_PYTHON || "python";
+const BROWSER = process.env.PROOFTEX_BROWSER;
+const PART = Number(process.argv[2] || 0); // 各部分用各自的目录和端口，互不影响
+const PORT = Number(process.env.PROOFTEX_UI_PORT || 8765) + PART * 10;
+const CDP_PORT = Number(process.env.PROOFTEX_CDP_PORT || 9333) + PART * 10;
+const WORK = path.join(REPO, ".tmp-ui", `part${PART}`);
+const PAPER = path.join(WORK, "我的 论文"); // 含中文和空格的路径
+const SHOTS = path.join(REPO, ".tmp-ui", "shots");
+
+if (!PART) {
+  const runs = await Promise.all([1, 2, 3, 4].map((n) => new Promise((resolve) => {
+    const p = spawn(process.execPath, [fileURLToPath(import.meta.url), String(n)], { env: process.env });
+    let out = "";
+    p.stdout.on("data", (d) => { out += d; });
+    p.stderr.on("data", (d) => { out += d; });
+    p.on("exit", (code) => { console.log(`==== 第 ${n} 部分\n${out}`); resolve({ code, ok: (out.match(/^PASS /gm) || []).length, bad: (out.match(/^FAIL /gm) || []).length }); });
+  })));
+  const [ok, bad] = [runs.reduce((s, r) => s + r.ok, 0), runs.reduce((s, r) => s + r.bad, 0)];
+  console.log(`合计 ${ok}/${ok + bad} 通过${runs.some((r) => r.code && !r.bad) ? "（中途出错）" : ""}`);
+  process.exit(runs.some((r) => r.code) ? 1 : 0);
+}
+
+const env = { ...process.env, PROOFTEX_HOME: path.join(WORK, "home"), PYTHONIOENCODING: "utf-8",
+  GIT_AUTHOR_NAME: "smoke", GIT_AUTHOR_EMAIL: "smoke@example.invalid", GIT_COMMITTER_NAME: "smoke", GIT_COMMITTER_EMAIL: "smoke@example.invalid" };
+delete env.PROOFTEX_REMOTE_HOST;
+const checks = [];
+const pageErrors = [];
+const procs = [];
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+const step = (msg) => console.log(`... ${msg}`);
+
+function check(ok, msg, detail) {
+  checks.push({ ok: !!ok, msg, ...(detail !== undefined ? { detail } : {}) });
+  console.log(`${ok ? "PASS" : "FAIL"} ${msg}${detail !== undefined ? ` ${JSON.stringify(detail)}` : ""}`);
+}
+
+function cli(...args) {
+  const r = spawnSync(PY, ["-B", "-m", "prooftex", ...args, "--project", PAPER], { cwd: REPO, env, encoding: "utf-8" });
+  try { return JSON.parse(r.stdout); } catch { throw new Error(`CLI 输出无法解析：${r.stdout}\n${r.stderr}`); }
+}
+
+function copySample(dest) {
+  fs.cpSync(path.join(REPO, "prooftex", "sample"), dest, {
+    recursive: true, filter: (src) => !/[\\/]build([\\/]|$)|\.log$/.test(path.relative(REPO, src)),
+  });
+}
+
+function prepare() {
+  fs.rmSync(WORK, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+  fs.mkdirSync(SHOTS, { recursive: true });
+  copySample(PAPER);
+}
+
+// ---------- 最小 CDP 客户端 ----------
+class CDP {
+  constructor(url) {
+    this.ws = new WebSocket(url);
+    this.id = 0;
+    this.pending = new Map();
+    this.handlers = [];
+    this.ws.onmessage = (ev) => {
+      const msg = JSON.parse(ev.data);
+      if (msg.id && this.pending.has(msg.id)) {
+        const { resolve, reject } = this.pending.get(msg.id);
+        this.pending.delete(msg.id);
+        msg.error ? reject(new Error(msg.error.message)) : resolve(msg.result);
+      } else if (msg.method) {
+        for (const h of this.handlers) h(msg);
+      }
+    };
+  }
+  open() { return new Promise((res, rej) => { this.ws.onopen = res; this.ws.onerror = rej; }); }
+  send(method, params = {}, timeout = 20000) {
+    const id = ++this.id;
+    this.ws.send(JSON.stringify({ id, method, params }));
+    return new Promise((resolve, reject) => {
+      const t = setTimeout(() => { this.pending.delete(id); reject(new Error(`CDP 超时：${method}`)); }, timeout);
+      this.pending.set(id, { resolve: (v) => { clearTimeout(t); resolve(v); }, reject: (e) => { clearTimeout(t); reject(e); } });
+    });
+  }
+  async eval(expr) {
+    const r = await this.send("Runtime.evaluate", { expression: expr, awaitPromise: true, returnByValue: true });
+    if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text);
+    return r.result.value;
+  }
+  async waitFor(expr, timeout = 15000, label = expr) {
+    const end = Date.now() + timeout;
+    while (Date.now() < end) {
+      try { if (await this.eval(expr)) return true; } catch { /* 页面尚未就绪 */ }
+      await sleep(150);
+    }
+    throw new Error(`等待超时：${label}`);
+  }
+  async shot(name) {
+    const { data } = await this.send("Page.captureScreenshot", { format: "png" });
+    fs.writeFileSync(path.join(SHOTS, `${name}.png`), Buffer.from(data, "base64"));
+  }
+  // modifiers：1 = Alt，8 = Shift
+  async mouse(type, x, y, buttons = 1, modifiers = 0) {
+    await this.send("Input.dispatchMouseEvent", { type, x, y, button: type === "mouseMoved" && !buttons ? "none" : "left", buttons, clickCount: 1, modifiers });
+  }
+  async drag([x0, y0], [x1, y1], steps = 8, modifiers = 0) {
+    await this.mouse("mouseMoved", x0, y0, 0, modifiers);
+    await this.mouse("mousePressed", x0, y0, 1, modifiers);
+    for (let i = 1; i <= steps; i++) await this.mouse("mouseMoved", x0 + ((x1 - x0) * i) / steps, y0 + ((y1 - y0) * i) / steps, 1, modifiers);
+    await this.mouse("mouseReleased", x1, y1, 0, modifiers);
+  }
+  async clickAt(x, y, modifiers = 0) {
+    await this.mouse("mouseMoved", x, y, 0, modifiers);
+    await this.mouse("mousePressed", x, y, 1, modifiers);
+    await this.mouse("mouseReleased", x, y, 0, modifiers);
+  }
+  async click(selector) {
+    const ok = await this.eval(`(() => { const e = document.querySelector(${JSON.stringify(selector)}); if (!e) return false; e.click(); return true; })()`);
+    if (!ok) throw new Error(`找不到元素：${selector}`);
+  }
+  async type(selector, text) {
+    await this.eval(`document.querySelector(${JSON.stringify(selector)}).focus()`);
+    await this.send("Input.insertText", { text });
+  }
+}
+
+async function startServer(args = ["--project", PAPER], port = PORT, extra = {}) {
+  const p = spawn(PY, ["-B", "-m", "prooftex", "serve", ...args, "--port", String(port)], { cwd: REPO, env: { ...env, ...extra } });
+  procs.push(p);
+  p.stderr.on("data", (d) => { if (String(d).trim()) console.log(`SERVER ${String(d).trim()}`); });
+  await new Promise((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error("服务启动超时")), 20000);
+    p.stdout.on("data", (d) => { if (String(d).includes("http://127.0.0.1")) { clearTimeout(t); resolve(); } });
+    p.on("exit", (c) => reject(new Error(`服务退出：${c}`)));
+  });
+  return p;
+}
+
+async function startBrowser() {
+  if (!BROWSER) throw new Error("请设置 PROOFTEX_BROWSER 为 Edge 或 Chrome 的路径");
+  const p = spawn(BROWSER, [
+    // 通过 SSH 等非交互会话运行时 GPU 进程无法工作，必须这样组合才能正常出帧、截图
+    "--headless=new", "--disable-gpu", "--disable-gpu-compositing", "--in-process-gpu", `--remote-debugging-port=${CDP_PORT}`, `--user-data-dir=${path.join(WORK, "profile")}`,
+    "--no-first-run", "--no-default-browser-check", "--disable-background-networking", "--disable-sync",
+    "--disable-extensions", "--disable-component-update", "--disable-features=msEdgeSidebar,Translate",
+    "--window-size=1500,1000", "--force-device-scale-factor=1", "about:blank",
+  ], { stdio: "ignore" });
+  procs.push(p);
+  for (let i = 0; i < 100; i++) {
+    try {
+      const list = await (await fetch(`http://127.0.0.1:${CDP_PORT}/json/list`)).json();
+      const page = list.find((t) => t.type === "page");
+      if (page) return page.webSocketDebuggerUrl;
+    } catch { /* 浏览器尚未就绪 */ }
+    await sleep(200);
+  }
+  throw new Error("浏览器调试端口未就绪");
+}
+
+// 页面内：在 PDF 文本层中找到一段文字（可跨多个 span），返回起止坐标
+const locate = (text, pageNum = null) => `(() => {
+  const want = ${JSON.stringify(text)};
+  for (const page of document.querySelectorAll(".page")) {
+    if (${JSON.stringify(pageNum)} !== null && page.dataset.page !== String(${JSON.stringify(pageNum)})) continue;
+    const nodes = [...page.querySelectorAll(".textLayer span")].map((s) => s.firstChild).filter((n) => n && n.nodeType === 3);
+    let all = "", map = [];
+    for (const n of nodes) for (let i = 0; i < n.data.length; i++) { all += n.data[i]; map.push([n, i]); }
+    const k = all.indexOf(want);
+    if (k < 0) continue;
+    map[k][0].parentElement.scrollIntoView({ block: "center" });
+    const box = (j) => { const r = document.createRange(); r.setStart(map[j][0], map[j][1]); r.setEnd(map[j][0], map[j][1] + 1); return r.getBoundingClientRect(); };
+    const a = box(k), z = box(k + want.length - 1);
+    return { start: [a.left + 0.5, a.top + a.height / 2], end: [z.right - 0.5, z.top + z.height / 2], mid: [(a.left + a.right) / 2, a.top + a.height / 2], top: a.top };
+  }
+  return null;
+})()`;
+
+
+const marks = `({ bars: document.querySelectorAll("#pages .chg-bar").length, ins: document.querySelectorAll("#pages .chg-ins").length,
+  del: [...document.querySelectorAll("#pages .chg-del")].map((x) => x.dataset.deleted), hl: document.querySelectorAll("#pages .hl").length,
+  balloons: document.querySelectorAll(".balloon").length })`;
+
+async function waitRendered(cdp, n = 1) {
+  await cdp.waitFor(`document.querySelector('.page[data-page="${n}"]')?.dataset.rendered === "1"`, 30000, `第 ${n} 页渲染`);
+}
+
+/** 启动服务和浏览器，打开阅读页。 */
+async function openPage() {
+  step("启动服务");
+  const server = await startServer();
+  step("启动浏览器");
+  const cdp = new CDP(await startBrowser());
+  globalThis.cdpForDebug = cdp;
+  await cdp.open();
+  cdp.handlers.push((m) => {
+    if (m.method === "Runtime.exceptionThrown") pageErrors.push(m.params.exceptionDetails.exception?.description || m.params.exceptionDetails.text);
+    if (m.method === "Runtime.consoleAPICalled" && ["error", "warning"].includes(m.params.type)) {
+      pageErrors.push(`console.${m.params.type}: ${m.params.args.map((a) => a.value ?? a.description).join(" ")}`);
+    }
+    if (m.method === "Log.entryAdded" && m.params.entry.level === "error") pageErrors.push(`log: ${m.params.entry.text} ${m.params.entry.url || ""}`);
+    if (m.method === "Page.javascriptDialogOpening") { // 页面弹出对话框：记下内容并关闭，避免页面卡住
+      pageErrors.push(`dialog(${m.params.type}): ${m.params.message}`);
+      cdp.send("Page.handleJavaScriptDialog", { accept: true }).catch(() => {});
+    }
+  });
+  await Promise.all(["Runtime.enable", "Page.enable", "Log.enable"].map((m) => cdp.send(m)));
+  await cdp.send("Emulation.setDeviceMetricsOverride", { width: 1500, height: 1000, deviceScaleFactor: 1, mobile: false });
+  await cdp.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "light" }] }); // 截图不随测试机的外观变化
+  await cdp.send("Page.navigate", { url: `http://127.0.0.1:${PORT}/` });
+  await waitRendered(cdp, 1);
+  cdp.key = async (k, code = "", modifiers = 0) => {
+    await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: k, code, modifiers, windowsVirtualKeyCode: k.length === 1 ? k.toUpperCase().charCodeAt(0) : { Enter: 13, Escape: 27 }[k] || 0 });
+    await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: k, code, modifiers });
+  };
+  cdp.find = async (t) => { // 修订稿正要换上时先等它换好，免得取到旧页面上的位置
+    await cdp.waitFor(`!document.getElementById("btn-marks").classList.contains("busy")`, 60000, "修订稿排好");
+    for (let i = 0; i < 60; i++) {
+      const a = await cdp.eval(locate(t));
+      await sleep(200);
+      const b = a && await cdp.eval(locate(t));
+      if (b && Math.hypot(a.start[0] - b.start[0], a.start[1] - b.start[1]) < 1) return b;
+    }
+    throw new Error(`等待超时：找到文字 ${t}`);
+  };
+  cdp.text = (sel) => cdp.eval(`document.querySelector(${JSON.stringify(sel)}).textContent`);
+  return { server, cdp };
+}
+
+const SIDE = `!document.body.classList.contains("side-hidden")`;
+
+function noErrors() {
+  const unexpected = pageErrors.filter((e) => !/favicon/.test(e));
+  check(unexpected.length === 0, "页面无脚本错误或控制台报错", unexpected.slice(0, 10));
+}
+
+async function part1() {
+  prepare();
+  const init = cli("version", "init");
+  check(init.ok && init.commit?.subject === "初始版本", "命令行用 git 初始化稿件并提交初始版本", init.error);
+  const b = cli("build");
+  check(b.ok && b.build.status === "ok", "命令行编译样例", b.build?.status);
+  const { cdp } = await openPage();
+  const first = await cdp.eval(`({
+    pages: document.querySelectorAll(".page").length,
+    textview: !!document.querySelector("#textview, #view-switch, .tv-paper"),
+    tabs: [...document.querySelectorAll(".tabs button")].map((x) => x.textContent.trim()),
+    versions: document.querySelectorAll("#ver-list .ver").length,
+    zh: document.querySelector('.page[data-page="1"] .textLayer').textContent.replace(/\\s+/g, "") })`);
+  check(first.pages === 2 && !first.textview && first.zh.includes("该提升在三个合成数据集上保持一致"), "只用 PDF 显示（没有文字视图）", first);
+  check(first.tabs.length === 3 && first.tabs[0].startsWith("批注") && first.tabs[1].startsWith("修改"), "右侧为“批注 / 修改 / 译文”三个页签", first.tabs);
+  check(first.versions === 1, "版本列表来自 git（初始版本）", first.versions);
+  await cdp.shot("01-pdf");
+
+  const { find, text, key } = cdp;
+  const mfile = path.join(PAPER, "sections", "method.tex");
+  const src = () => fs.readFileSync(mfile, "utf-8");
+  const fit = await cdp.eval(`(() => { const v = document.getElementById("viewer"); return [v.scrollWidth, v.clientWidth]; })()`);
+  check(fit[0] <= fit[1], "默认适合宽度，没有横向滚动条", fit);
+  await cdp.click("#btn-left");
+  await sleep(500);
+  await cdp.waitFor(`document.querySelectorAll("#out-list .out-final").length >= 2`, 10000, "左侧的章节");
+  const heads = await cdp.eval(`(() => { return [...document.querySelectorAll("#out-list .out-name")].map((o) => o.textContent.trim()).filter((t) => t !== "摘要"); })()`);
+  check(heads.length === 2 && heads[0].includes("Introduction") && heads[1].includes("Method"), "章节目录", heads);
+  const centered = `(() => { const v = document.getElementById("viewer"), a = v.getBoundingClientRect(), b = document.querySelector(".page").getBoundingClientRect(); return Math.abs((b.left - a.left) - (a.left + v.clientWidth - b.right)); })()`;
+  check(await cdp.eval(centered) < 3, "没有批注时页面居中", await cdp.eval(centered));
+  await cdp.eval(`[...document.querySelectorAll("#out-list .out-go")].find((b) => b.textContent.includes("Method")).click()`);
+  const cur = `document.querySelector('#out-list [aria-current="true"]')?.textContent.includes("Method")`;
+  await cdp.waitFor(cur, 3000, "左侧跟着阅读位置走").catch(() => {});
+  check(await cdp.eval(cur), "点一节就跳过去，左侧标出正在读的一节");
+  const sum0 = await text("#out-sum");
+  await cdp.click(`#out-list .out-final[data-key^="Introduction"], #out-list .out-final[data-key*="Introduction"]`);
+  await cdp.waitFor(`document.querySelector("#out-list .s-final .out-final")?.getAttribute("aria-pressed") === "true"`, 8000, "标定稿").catch(() => {});
+  await cdp.shot("01-progress");
+  const prog = [sum0, await text("#out-sum"), cli("progress", "--json").sections.map((s) => [s.title, s.words, s.state])];
+  check(/^已定稿 0 \/ \d+ 节，共 [\d,]+ [字词]$/.test(prog[0]) && prog[1].startsWith("已定稿 1 /") && prog[2].some(([t, , s]) => t.includes("Introduction") && s === "final"), "左侧能看进度、标定稿，命令行读到的一致", prog);
+  const wide = (s) => cdp.eval(`document.querySelector("${s}").offsetWidth`);
+  const pull = async (s, dx) => {
+    const [x, y] = await cdp.eval(`(() => { const r = document.querySelector("${s}").getBoundingClientRect(); return [r.left + r.width / 2, r.top + 400]; })()`);
+    await cdp.drag([x, y], [x + dx, y]);
+    await sleep(400);
+  };
+  const w0 = [await wide("#left"), await wide("#sidebar"), await wide("#viewer")];
+  await pull("#split-left", 60);
+  await pull("#split-side", -80);
+  const mid = async (s) => { await cdp.clickAt(...await cdp.eval(`(() => { const r = document.querySelector("${s} button").getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })()`)); await sleep(400); return Promise.all([wide("#left"), wide("#sidebar")]); };
+  const mids = [await mid("#edge-left"), await mid("#edge-side")];
+  await cdp.shot("01-edges");
+  mids.push(await mid("#edge-left"), await mid("#edge-side"));
+  check(JSON.stringify(mids) === "[[0,452],[0,0],[328,0],[328,452]]", "边线正中的按钮收起、打开两侧栏", mids);
+  const w1 = [await wide("#left"), await wide("#sidebar"), await wide("#viewer")];
+  await cdp.shot("01-resized");
+  check(w1[0] === w0[0] + 60 && w1[1] === w0[1] + 80 && w1[2] === w0[2] - 140 && await cdp.eval(centered) < 3 && await cdp.eval(`document.getElementById("composer").hidden && !String(getSelection())`), "拖动两侧栏的边线调整宽度，论文跟着重新排布", { w0, w1 });
+  await pull("#split-side", 2000);
+  const shut = await cdp.eval(`document.body.classList.contains("side-hidden")`);
+  await key("\\");
+  check(shut && await wide("#sidebar") === w1[1], "拖到很窄就关上，再打开还是原来的宽度", [shut, await wide("#sidebar")]);
+  await cdp.eval(`document.getElementById("split-side").dispatchEvent(new MouseEvent("dblclick"))`);
+  await cdp.eval(`localStorage.removeItem("prooftex.panel")`);
+  await key("[");
+  await sleep(400);
+  check(await wide("#left") === 0 && await wide("#sidebar") === 372, "按 [ 关闭左侧栏；双击边线恢复默认宽度", [await wide("#left"), await wide("#sidebar")]);
+
+  step("选中文字直接批注");
+  const sel = await find("all three synthetic datasets");
+  await cdp.clickAt(...sel.mid);
+  await sleep(300);
+  check(await cdp.eval(`document.getElementById("composer").hidden`), "单击不会打开批注框");
+  await cdp.drag(sel.start, sel.end);
+  await cdp.waitFor(`!document.getElementById("composer").hidden`, 5000, "选中后批注框直接出现");
+  check((await text("#composer-quote")) === "all three synthetic datasets", "选中文字后批注框立即出现，引用选中的文字");
+  await cdp.type("#composer-body", "表格里只有两个数据集，请改成一致。");
+  await cdp.shot("02-composer");
+  await cdp.click('#composer button[type="submit"]');
+  await cdp.waitFor(`document.getElementById("composer").hidden && document.querySelector('#comment-list .item[data-id="C001"]')`, 8000, "C001 保存");
+  const c1 = cli("comments", "get", "C001");
+  check(c1.anchor?.file === "sections/method.tex" && c1.anchor?.line_start === 15, "批注定位到源码 method.tex:15", c1.anchor?.line_start);
+  await cdp.waitFor(`document.querySelector('.balloon[data-id="C001"]') && document.querySelector('.leader[data-id="C001"]') && document.querySelector('#pages .hl[data-id="C001"]')`, 5000, "页边气泡");
+  check(true, "批注在 PDF 上高亮，并以页边气泡和引线标出位置");
+  await sleep(500);
+  const rail = await cdp.eval(`({ open: ${SIDE}, n: document.getElementById("rail-comment-count").textContent, w: document.getElementById("rail").offsetWidth })`);
+  await sleep(400);
+  check(await cdp.eval(centered) < 3 && await cdp.eval(`!document.getElementById("pages").classList.contains("bare")`), "有页边批注时，论文本身仍然居中", await cdp.eval(centered));
+  await cdp.shot("02a-centered");
+  check(!rail.open && rail.n === "1" && rail.w > 30 && rail.w < 70, "写好第一条批注后，右侧收成窄条，只显示数量", rail);
+  await cdp.shot("02a-rail");
+  await cdp.click("#rail-comments");
+  await cdp.waitFor(`${SIDE} && document.getElementById("tab-comments").classList.contains("on")`, 3000, "点窄条展开列表");
+  await sleep(500);
+
+  step("悬停公式：批注整体");
+  const eqObj = await cdp.eval(`(async () => {
+    const token = document.querySelector('meta[name="prooftex-token"]').content;
+    const objs = (await (await fetch("/api/objects/" + document.body.dataset.build, { headers: { "X-ProofTeX-Token": token } })).json()).objects;
+    const o = objs.find((x) => x.kind === "equation");
+    const page = document.querySelector('.page[data-page="' + o.page + '"]');
+    const s = parseFloat(page.style.getPropertyValue("--scale-factor"));
+    const v = document.getElementById("viewer");
+    v.scrollBy(0, page.getBoundingClientRect().top + (o.bbox[1] + o.bbox[3]) / 2 * s - innerHeight / 2);
+    await new Promise((r) => setTimeout(r, 200));
+    const r2 = page.getBoundingClientRect();
+    return [r2.left + (o.bbox[0] + o.bbox[2]) / 2 * s, r2.top + (o.bbox[1] + o.bbox[3]) / 2 * s];
+  })()`);
+  await cdp.mouse("mouseMoved", eqObj[0], eqObj[1], 0);
+  await cdp.waitFor(`document.querySelector(".obj-btn")`, 3000, "悬停公式时出现按钮");
+  const ob = await cdp.eval(`(() => { const r = document.querySelector(".obj-btn").getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })()`);
+  await cdp.mouse("mouseMoved", ob[0], ob[1], 0);
+  await cdp.clickAt(...ob);
+  await cdp.waitFor(`!document.getElementById("composer").hidden`, 5000, "点按钮后批注框出现");
+  await cdp.type("#composer-body", "请说明 N 的含义。");
+  await cdp.click('#composer button[type="submit"]');
+  await cdp.waitFor(`document.getElementById("composer").hidden && document.querySelector('#comment-list .item[data-id="C002"]')`, 8000, "C002 保存");
+  const frame = await cdp.eval(`(() => { const f = document.querySelector('#pages .hl.region[data-id="C002"]').getBoundingClientRect();
+    const t = [...document.querySelectorAll("#pages .textLayer span")].filter((s) => s.textContent.includes("The loss is")).map((s) => s.getBoundingClientRect())[0];
+    return { top: Math.round(f.top), bottom: Math.round(f.bottom), above: Math.round(t.bottom) }; })()`);
+  check(frame.top >= frame.above - 2 && frame.bottom - frame.top > 30, "公式批注的外框不压上一行正文", frame);
+  const c2 = cli("comments", "get", "C002");
+  check(c2.anchor?.line_start === 5 && c2.anchor?.line_end === 8, "批注整个公式（equation 环境 5–8 行）", [c2.anchor?.line_start, c2.anchor?.line_end]);
+
+  await cdp.drag([eqObj[0] - 70, eqObj[1]], [eqObj[0], eqObj[1]]);
+  await cdp.waitFor(`!document.getElementById("composer").hidden`, 5000, "公式里拖动后批注框出现");
+  const part = [await text("#composer-where"), await text("#composer-quote")];
+  check(part[0].includes("公式的一部分") && part[1] && !/The loss|损失/.test(part[1]), "可以只批注公式的一部分", part);
+  await cdp.click("#composer-cancel");
+
+  step("行首的“+”：批注整句");
+  const plusAt = async (needle, rest = 0) => {
+    const w = await find(needle);
+    await cdp.mouse("mouseMoved", ...w.mid, 0);
+    await cdp.waitFor(`document.querySelector(".line-add")`, 3000, "行首的“+”");
+    if (rest) await sleep(rest);
+    const b = await cdp.eval(`(() => { const r = document.querySelector(".line-add").getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })()`);
+    await cdp.mouse("mouseMoved", b[0] + 18, b[1], 0);
+    await cdp.mouse("mouseMoved", ...b, 0);
+    await sleep(100);
+    const marked = await cdp.eval(`document.querySelectorAll("#pages .preview").length`);
+    await cdp.shot("02b-line-add");
+    await cdp.clickAt(...b);
+    await cdp.waitFor(`!document.getElementById("composer").hidden`, 5000, "点“+”后批注框出现");
+    const q = await text("#composer-quote");
+    await cdp.click("#composer-cancel");
+    return [marked, q];
+  };
+  const whole = await plusAt("all three synthetic datasets");
+  check(whole[0] > 0 && whole[1].includes("The improvement is consistent across all three synthetic datasets."), "点行首的“+”自动选中完整的句子", whole);
+  check(await cdp.eval(`!document.querySelector(".line-add, #pages .preview")`), "打开批注框后“+”和预览消失");
+  const one = await plusAt("examples", 300);
+  check(one[1] === "Toy classifiers are widely used as teaching examples [1].", "鼠标停在哪一句上，“+”就只取那一句", one);
+
+  const upto = await plusAt("The loss is defined as");
+  check(upto[0] === 2 && upto[1] === "The loss is defined as 〔公式〕", "句子止于独立公式时，公式一起选中", upto);
+
+  step("Alt+拖动框选；整篇批注");
+  const p1 = await cdp.eval(`(() => { const p = document.querySelector('.page[data-page="1"]'); p.scrollIntoView({ block: "start" }); const r = p.getBoundingClientRect(); return [r.left, r.top]; })()`);
+  await sleep(200);
+  await cdp.drag([p1[0] + 120, p1[1] + 120], [p1[0] + 300, p1[1] + 180], 8, 1);
+  await cdp.waitFor(`!document.getElementById("composer").hidden`, 5000, "框选后批注框出现");
+  check((await text("#composer-where")).includes("框选区域"), "Alt+拖动框选区域可批注");
+  await cdp.click("#composer-cancel");
+  await cdp.click("#btn-general");
+  await cdp.type("#general-body", "全文语气更克制一些。");
+  await cdp.click('#general-form button[type="submit"]');
+  await cdp.waitFor(`document.querySelector('#comment-list .item[data-id="C003"]')?.textContent.includes("整篇稿件")`, 5000, "整篇批注");
+  check(true, "可以对整篇稿件提要求");
+
+  step("AI 用命令行读批注、回复");
+  const ai = (...a) => spawnSync(PY, ["-B", "-m", "prooftex", ...a, "--project", PAPER], { cwd: REPO, env, encoding: "utf-8" });
+  check(await cdp.eval(`!document.getElementById("ai-hint").hidden && !document.getElementById("btn-ai")`), "提示直接对 AI 说，不需要复制");
+  await cdp.click("#ai-hint-open");
+  await cdp.waitFor(`document.getElementById("ai-dialog").open && document.getElementById("ai-cmd-install").textContent.includes("prooftex.cmd skill --install")`, 5000, "连接 AI");
+  await cdp.shot("03-ai-dialog");
+  await cdp.click("#ai-dialog-close");
+  const read = ai("comments").stdout;
+  check(["C001", "C002", "C003", "全文语气更克制一些", "all three synthetic datasets"].every((x) => read.includes(x)), "AI 用 comments 读到全部批注和原文");
+  ai("reply", "C003", "想先确认：摘要也要改吗？", "--agent", "Codex");
+  await cdp.waitFor(`document.querySelector('#comment-list .item[data-id="C003"] .thread')?.textContent.includes("摘要也要改吗") && document.getElementById("toast-text").textContent.includes("Codex 回复了")`, 10000, "AI 的回复出现在界面上");
+  check(true, "AI 用 reply 回复，界面立即显示");
+  await cdp.shot("03b-ai-reply");
+  await cdp.click('#comment-list .item[data-id="C003"]');
+  await cdp.type('#comment-list .item[data-id="C003"] textarea', "要改");
+  await cdp.click('#comment-list .item[data-id="C003"] button.primary');
+  await sleep(800);
+  check(ai("comments").stdout.includes("作者后续说：要改"), "作者回复后，AI 能读到");
+  const startOut = ai("start", "--agent", "Codex").stdout;
+  check(["C001", "C002", "C003"].every((x) => startOut.includes(x)), "AI 用 start 领取全部批注");
+  await cdp.waitFor(`document.getElementById("ai-bar").className === "running" && document.getElementById("ai-title").textContent.includes("Codex")`, 10000, "显示正在处理");
+  await cdp.shot("04-ai-running");
+  fs.writeFileSync(mfile, src().replace("all three", "both").replace("74.9", "79.9"));
+  ai("reply", "C001", "答复 C001", "--done");
+  ai("reply", "C002", "答复 C002");
+  ai("reply", "C003", "答复 C003");
+  const handed = cli("finish", "-m", "数据集数量改为两个");
+  check(handed.ok && handed.version, "外部 AI 用 finish 编译并交回", handed.error);
+  await cdp.waitFor(`document.getElementById("ai-bar").className === "done" && document.getElementById("change-count").textContent === "2" && document.querySelectorAll("#pages .chg-bar").length >= 2 && document.getElementById("tab-changes").classList.contains("on") && document.body.dataset.view && document.querySelector('.page[data-page="2"]')?.dataset.rendered === "1"`, 120000, "AI 完成并标出修改");
+  const done = await cdp.eval(`({ title: document.getElementById("ai-title").textContent, text: document.getElementById("ai-text").textContent,
+    tab: document.getElementById("tab-changes").classList.contains("on"), open: document.getElementById("comment-count").textContent })`);
+  check(done.tab && done.text.includes("数据集数量改为两个") && done.text.includes("请说明 N 的含义") && done.open === "3",
+    "AI 改完后自动编译、存为新版本并跳到修改；批注都还在", done);
+  check(cli("comments", "get", "C001").replies[0]?.text === "答复 C001", "AI 的说明写回批注");
+  await cdp.waitFor(`document.querySelector('#pages .hl.handled[data-id="C001"]')`, 10000, "改好的批注仍标在新版本上").catch(() => {});
+  const stay = await cdp.eval(`(() => { const i = document.querySelector('#comment-list .item[data-id="C001"]'), b = document.querySelector('.balloon[data-id="C001"]'), m = document.querySelector('#pages .hl.handled[data-id="C001"]'), c = document.querySelector("#pages .chg-bar");
+    return { item: i?.querySelector(".badge").textContent, note: b?.textContent || null, mark: !!m, all: document.getElementById("btn-close-all").textContent }; })()`);
+  check(stay.item === "AI 已改，等你确认" && stay.mark && stay.note?.includes("答复 C001") && stay.all === "确认已改的 1 条", "AI 改好的批注留在新版本里，标着等作者确认", stay);
+  const m1 = await cdp.eval(marks);
+  const pageText = `[...document.querySelectorAll("#pages .textLayer")].map((x) => x.textContent).join(" ").replace(/\\s+/g, " ")`;
+  const t1 = await cdp.eval(pageText);
+  check((await cdp.eval("document.body.dataset.view")) && /all three ?both/.test(t1) && /79\.9/.test(t1) && !/74\.9/.test(t1) && m1.bars >= 2 && m1.ins === 0,
+    "修改排进正文：删除的和新增的文字都在 PDF 里，左侧有竖线；表格只排新的数值", m1);
+  const cell = await cdp.eval(`(() => { const s = [...document.querySelectorAll("#pages .textLayer span")].find((x) => x.textContent.includes("79.9")); s.scrollIntoView({ block: "center" }); const r = s.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })()`);
+  await sleep(400);
+  await cdp.clickAt(...cell);
+  await cdp.waitFor(`!document.getElementById("chg-pop").hidden`, 3000, "表格里的修改");
+  const pop = await cdp.text("#chg-pop");
+  check(pop.includes("74.9") && pop.includes("79.9") && !pop.includes("null"), "点表格里改过的数值，能看到原来的数值", pop);
+  await cdp.key("Escape");
+  await cdp.shot("05-changes");
+  await cdp.click("#btn-marks");
+  await cdp.waitFor(`document.body.dataset.view === "" && document.getElementById("btn-marks").getAttribute("aria-pressed") === "false"`, 10000, "隐藏修订");
+  await waitRendered(cdp);
+  const t2 = await cdp.eval(pageText);
+  check(!t2.includes("all three") && t2.includes("both") && (await cdp.eval(marks)).bars >= 1, "关掉“显示修订”后是干净的 PDF，只留竖线");
+  await cdp.eval(`(() => { const f = window.fetch; window.fetch = (u, o) => String(u).startsWith("/api/markup") ? Promise.resolve(new Response(JSON.stringify({ ok: false, error: { code: "markup_failed", message: "测试" } }), { status: 400, headers: { "Content-Type": "application/json" } })) : f(u, o); window.realFetch = f; })()`);
+  await cdp.click("#btn-marks");
+  await cdp.waitFor(`document.getElementById("mark-state").textContent.includes("没能") && document.querySelector("#pages .chg-ins")`, 10000, "退回页面标记");
+  const m2 = await cdp.eval(marks);
+  check(m2.ins >= 1 && m2.del.some((x) => x.includes("all three")), "排不出修订稿时，退回在页面上标出位置", m2);
+  await cdp.click("#btn-marks");
+  await cdp.waitFor(`document.getElementById("btn-marks").getAttribute("aria-pressed") === "false"`, 5000, "再次隐藏");
+  await cdp.eval(`window.fetch = window.realFetch`);
+  await cdp.click("#btn-marks");
+  await cdp.waitFor(`document.body.dataset.view !== "" && document.querySelectorAll("#pages .chg-bar").length >= 2`, 60000, "再次显示修订");
+  await waitRendered(cdp);
+  await cdp.click("#tab-comments");
+  check((await text('#comment-list .item[data-id="C002"] .badge')) === "AI 已回复" && JSON.stringify(await cdp.eval(marks)) === JSON.stringify(m1),
+    "有疑问的批注单独标明；切换页签不改变 PDF 上的标记");
+  await cdp.shot("06-question");
+
+  step("保留修改、查找、快捷键、编辑批注");
+  await cdp.eval(`document.activeElement.blur()`);
+  await key("j");
+  await cdp.waitFor(`document.querySelector("#change-list .item.active")`, 3000, "J 选中修改");
+  const order = await cdp.eval(`[...document.querySelectorAll("#change-list .item")].map((x) => x.dataset.id)`);
+  await cdp.click(`#change-list .item[data-id="${order[0]}"] .keep`);
+  await cdp.waitFor(`document.getElementById("change-count").textContent === "1" && document.querySelector("#change-list .item.kept") && document.querySelector("#pages .chg-bar.kept")`, 3000, "保留一处");
+  check(await cdp.eval(`document.querySelector("#change-list .item.active")?.dataset.id === ${JSON.stringify(order[1])}`), "保留一处修改后自动转到下一处");
+  await sleep(500);
+  await cdp.shot("06b-kept");
+  await cdp.click(`#change-list .item.kept`);
+  await cdp.waitFor(`document.querySelector("#change-list .item.kept.active .keep")`, 3000, "选中已保留的修改");
+  await cdp.click(`#change-list .item.kept .keep`);
+  await cdp.waitFor(`document.getElementById("change-count").textContent === "2"`, 3000, "取消保留");
+  await key("f", "KeyF", 2);
+  await cdp.waitFor(`!document.getElementById("find-bar").hidden`, 3000, "查找栏");
+  await cdp.type("#find-text", "synthetic accuracy");
+  await cdp.waitFor(`document.getElementById("find-count").textContent === "1 / 1" && CSS.highlights.get("find-now").size === 1`, 8000, "查找结果");
+  check(await cdp.eval(`document.getElementById("page-input").value === "2" || document.querySelector('.page[data-page="2"]').getBoundingClientRect().top < innerHeight`), "全文查找跳到第 2 页的匹配处");
+  await cdp.shot("06c-find");
+  await key("Escape");
+  check(await cdp.eval(`document.getElementById("find-bar").hidden`), "Esc 关闭查找");
+
+  step("在页边便签里回复");
+  await cdp.click("#btn-side");
+  await sleep(600);
+  await cdp.click('.balloon[data-id="C002"]');
+  await cdp.waitFor(`document.querySelector('.balloon[data-id="C002"] textarea')`, 5000, "便签里的回复框");
+  check(await cdp.eval(`!(${SIDE}) && document.querySelector('.balloon[data-id="C002"]').textContent.includes("答复 C002")`), "右侧收起时，点便签就能看到完整的往来并回复，不展开右侧栏");
+  await cdp.type('.balloon[data-id="C002"] textarea', "先写半句");
+  await cdp.eval(`document.getElementById("show-closed").click()`);
+  await sleep(300);
+  check(await cdp.eval(`(() => { const t = document.activeElement; return t.value === "先写半句" && !!t.closest('.balloon[data-id="C002"]'); })()`), "页面标记刷新时，便签里正在写的内容和光标都还在");
+  await cdp.eval(`document.getElementById("show-closed").click()`);
+  await cdp.send("Input.insertText", { text: "，再补半句" });
+  await cdp.shot("06d-note-reply");
+  await cdp.click('.balloon[data-id="C002"] button.primary');
+  await cdp.waitFor(`document.querySelector('.balloon[data-id="C002"]')?.textContent.includes("先写半句，再补半句") && document.querySelector('.balloon[data-id="C002"] textarea')?.value === ""`, 8000, "便签里的回复保存");
+  check(cli("comments", "get", "C002").replies.at(-1).text === "先写半句，再补半句", "便签里写的回复存进批注，AI 能读到");
+  const N2 = '.balloon[data-id="C002"]';
+  const says = await cdp.eval(`document.querySelectorAll('${N2} .thread li').length`);
+  check(await cdp.eval(`document.querySelectorAll('${N2} .re-btn').length`) === says + 1, "批注本身、AI 的回复和自己的回复，每一句都有“回复”");
+  await cdp.click(`${N2} .thread li.agent .re-btn`);
+  check(await cdp.eval(`document.activeElement?.dataset?.draft === "reply:C002" && document.querySelector('${N2} .re-to').textContent.includes("答复 C002")`), "点 AI 某一句的回复，回复框上写明在回复哪一句");
+  await cdp.send("Input.insertText", { text: "这句再具体些" });
+  await cdp.shot("06e-reply-to");
+  await cdp.click(`${N2} button.primary`);
+  await cdp.waitFor(`document.querySelector('${N2} .thread li:last-child')?.textContent.includes("这句再具体些") && !document.querySelector('${N2} .re-to')`, 8000, "针对一句的回复");
+  check(await cdp.eval(`document.querySelector('${N2} .thread li:last-child .re')?.textContent.includes("答复 C002")`) && /针对AI说的“[^”]*答复 C002/.test(ai("comments").stdout), "回复里注明针对的是哪一句，AI 也能读到");
+  await cdp.click(`${N2} .b-body .re-btn`);
+  await cdp.key("Escape");
+  check(await cdp.eval(`!document.querySelector('${N2} .re-to') && !!document.querySelector('${N2} textarea')`), "Esc 取消针对这一句，回复框还在");
+  await cdp.click("#rail-comments");
+  await sleep(600);
+  check(await cdp.eval(`document.querySelectorAll('[data-draft="reply:C002"]').length === 1 && !!document.querySelector('${N2} textarea')`), "展开右侧列表后，回复框留在正在用的便签里，只有一处");
+  await cdp.click('#comment-list .item[data-id="C002"] .body');
+  await cdp.waitFor(`document.querySelector('#comment-list .item[data-id="C002"] textarea') && !document.querySelector(".balloon textarea")`, 3000, "从列表点开就在列表里处理");
+  await cdp.click(`${N2} .b-reply, ${N2} .b-body`);
+  await cdp.waitFor(`document.querySelector('${N2} textarea')`, 3000, "列表开着时点便签");
+  const desk = await cdp.eval(`({ note: [...document.querySelectorAll('${N2} .actions button')].map((b) => b.textContent), list: document.querySelectorAll('#comment-list .item[data-id="C002"] :is(textarea, .actions button, .re-btn)').length, open: ${SIDE} })`);
+  check(desk.open && ["回复", "关闭", "编辑", "删除"].every((t) => desk.note.includes(t)) && desk.list === 0, "右侧列表开着时，点便签也能在便签里回复、关闭、编辑、删除", desk);
+  await cdp.eval(`[...document.querySelectorAll('${N2} .actions button')].find((b) => b.textContent === "编辑").click()`);
+  check(await cdp.eval(`document.activeElement?.dataset?.draft === "edit:C002" && !!document.activeElement.closest('${N2}') && document.querySelectorAll('[data-draft="edit:C002"]').length === 1`), "在便签里编辑，光标就在便签里");
+  await cdp.shot("06f-note-with-list");
+  await cdp.key("Escape");
+  await cdp.waitFor(`!document.querySelector('[data-draft="edit:C002"]')`, 3000, "取消编辑");
+  await cdp.eval(`[...document.querySelectorAll('${N2} .actions button')].find((b) => b.textContent === "删除").click()`);
+  await cdp.waitFor(`document.getElementById("ask").open`, 3000, "删除前确认");
+  await cdp.key("Escape");
+  await cdp.waitFor(`!document.getElementById("ask").open`, 3000, "取消删除");
+  await cdp.shot("06g-note-actions");
+  await cdp.click("#tab-comments");
+  await cdp.click('#comment-list .item[data-id="C002"]');
+  await cdp.waitFor(`document.querySelector('#comment-list .item[data-id="C002"] textarea')`, 3000, "回复框");
+  await cdp.type('#comment-list .item[data-id="C002"] textarea', "N 是样本数");
+  await cdp.eval(`document.getElementById("show-closed").click()`);
+  await sleep(300);
+  check(await cdp.eval(`(() => { const t = document.querySelector('#comment-list .item[data-id="C002"] textarea'); return t.value === "N 是样本数"; })()`), "列表刷新不会丢掉正在写的回复");
+  await cdp.eval(`document.getElementById("show-closed").click()`);
+  await cdp.eval(`[...document.querySelectorAll('#comment-list .item[data-id="C002"] button')].find((b) => b.textContent === "编辑").click()`);
+  await cdp.waitFor(`document.activeElement?.dataset?.draft === "edit:C002"`, 3000, "编辑批注");
+  await cdp.type('[data-draft="edit:C002"]', "（用一句话）");
+  await cdp.click('#comment-list .item[data-id="C002"] button.primary');
+  await cdp.waitFor(`document.querySelector('#comment-list .item[data-id="C002"] .body')?.textContent.includes("用一句话")`, 5000, "保存编辑");
+  check(cli("comments", "get", "C002").body.includes("用一句话"), "可以修改已写的批注");
+
+  step("撤回一处、撤销、直接改源码");
+  const w = await find("both synthetic");
+  await cdp.eval(`document.getElementById("viewer").scrollBy(0, ${w.top - 400})`);
+  await sleep(300);
+  await cdp.clickAt(...(await find("both synthetic")).mid);
+  await cdp.waitFor(`!document.getElementById("chg-pop").hidden`, 3000, "改动详情");
+  await cdp.shot("07-change-pop");
+  check(await cdp.eval(`!document.querySelector("#chg-pop .diff") && document.getElementById("chg-pop").textContent.includes("按批注改")`), "修改的小窗写明缘由，不重复正文里已有的改前改后");
+  await cdp.click("#chg-pop .revert");
+  await cdp.waitFor(`document.body.dataset.build === "3" && document.getElementById("change-count").textContent === "1"`, 60000, "撤回后重新编译");
+  check(src().includes("all three") && src().includes("79.9"), "只撤回选中的一处，另一处保留");
+  await cdp.click("#toast-undo");
+  await cdp.waitFor(`document.body.dataset.build === "4" && document.getElementById("change-count").textContent === "2"`, 60000, "撤销撤回");
+  check(!src().includes("all three"), "撤回可以撤销");
+
+  const why = await cdp.eval(`[...document.querySelectorAll("#change-list .item")].map((x) => [x.querySelector(".diff").textContent.includes("both"), x.querySelector(".why")?.textContent || ""])`);
+  check(why.some(([b, t]) => b && t.includes("表格里只有两个数据集")) && why.every(([b, t]) => b || !t), "修改卡片写明是按哪条批注改的，无关的修改不写", why);
+
+  step("评论一处修改");
+  const card = `#change-list .item.active`;
+  await cdp.eval(`document.activeElement.blur()`);
+  await key("j");
+  await cdp.waitFor(`document.querySelector("${card}")`, 3000, "选中修改");
+  await key("c");
+  await cdp.waitFor(`document.activeElement?.dataset.draft?.startsWith("chg:")`, 3000, "评论框");
+  check(await cdp.eval(`document.activeElement.value === ""`), "按 C 打开修改的评论框，不会把 c 打进去");
+  await cdp.type(`${card} textarea`, "这样改不合适，换个说法。");
+  await cdp.click(`${card} .chg-comments .primary`);
+  await cdp.waitFor(`document.querySelector("#change-list .chg-comments .thread")`, 8000, "评论显示在修改下面");
+  const cid = await cdp.eval(`[...document.querySelectorAll("#comment-list .item")].map((x) => x.dataset.id).sort().at(-1)`);
+  const gone = await cdp.eval(`document.querySelector("${card} .diff del").textContent.trim()`);
+  const heard = ai("comments").stdout;
+  check(heard.includes(cid) && heard.includes("作者评论的是稿件中的一处修改") && heard.includes("改之前") && gone && heard.includes(gone), "AI 用 comments 读到评论，以及那处修改的改前和改后", { cid, gone });
+  ai("reply", cid, "原文和表格对不上，所以改了。", "--agent", "Codex");
+  await cdp.waitFor(`document.querySelector("#change-list .chg-comments .thread")?.textContent.includes("原文和表格对不上")`, 10000, "AI 的回复显示在修改下面");
+  check(await cdp.eval(`document.getElementById("change-count").textContent === "2" && !!document.querySelector('#comment-list .item[data-id="${cid}"] .diff del')`), "AI 的回复显示在修改卡片里；批注列表里也能看到是哪处修改");
+  await cdp.shot("07b-change-comment");
+  await cdp.click(`${card} .comment`);
+  await cdp.type(`${card} textarea`, "那就保留。");
+  await cdp.click(`${card} .chg-comments .primary`);
+  await cdp.waitFor(`document.querySelectorAll("#change-list .chg-comments .thread li").length === 3`, 8000, "继续讨论");
+  check(await cdp.eval(`document.querySelectorAll("#change-list .chg-comments .thread").length === 1`), "对同一处修改继续说，接在原来的讨论后面");
+  cli("author", "resolve", cid);
+  await cdp.waitFor(`!document.querySelector("#change-list .chg-comments .thread")`, 10000, "关闭评论");
+  const s2 = await find("both synthetic datasets");
+  await cdp.drag(s2.start, s2.end);
+  await cdp.waitFor(`!document.getElementById("composer").hidden`, 5000, "批注框");
+  const chosen = await cdp.eval(`({ quote: document.getElementById("composer-quote").textContent, where: document.getElementById("composer-where").textContent, marks: [...document.querySelectorAll("#pages .pending-new")].map((n) => { const r = n.getBoundingClientRect(); return [r.left, r.top, r.width, r.height].map(Math.round); }), view: document.body.dataset.view })`);
+  check(chosen.quote === "both synthetic datasets", "从两段文字之间的缝里开始拖，也只选中拖过的字", chosen.quote.slice(0, 80));
+  await cdp.key("Escape");
+  await cdp.waitFor(`document.getElementById("composer").hidden`, 3000, "取消");
+  const edge = await cdp.eval(`document.querySelector('.page[data-page="1"]').getBoundingClientRect().left + 40`);
+  await cdp.drag([edge, s2.start[1]], s2.end);
+  await cdp.waitFor(`!document.getElementById("composer").hidden`, 5000, "从页边开始选");
+  const fromEdge = await cdp.eval(`document.getElementById("composer-quote").textContent`);
+  check(fromEdge.startsWith("The improvement is") && fromEdge.endsWith("both synthetic datasets"), "从页边空白处开始拖，从这一行的行首选起", fromEdge.slice(0, 80));
+  await cdp.shot("08a-selected");
+  await cdp.key("Escape");
+  await cdp.waitFor(`document.getElementById("composer").hidden`, 3000, "取消");
+  await cdp.drag(s2.start, s2.end);
+  await cdp.waitFor(`!document.getElementById("composer").hidden`, 5000, "批注框");
+  await cdp.click("#composer-edit");
+  await cdp.waitFor(`!document.getElementById("editor").hidden`, 5000, "源码编辑框");
+  check((await cdp.eval(`document.getElementById("editor-text").value`)).includes("both synthetic datasets"), "从 PDF 选区直接打开对应源码", { ...chosen, drag: [s2.start, s2.end].map((x) => x.map(Math.round)) });
+  await cdp.shot("08-editor");
+  await cdp.eval(`(() => { const t = document.getElementById("editor-text"); t.value = t.value.replace("both synthetic datasets", "both datasets"); })()`);
+  await cdp.click('#editor button[type="submit"]');
+  await cdp.waitFor(`document.body.dataset.build === "5" && document.getElementById("change-summary").textContent.includes("还没有保存")`, 60000, "改源码后重新编译");
+  check(src().includes("both datasets"), "作者直接改源码并看到结果");
+  await cdp.click("#btn-commit");
+  await cdp.waitFor(`!document.getElementById("commit-form").hidden`, 3000, "提交表单");
+  await cdp.type("#commit-msg", "作者：删去 synthetic");
+  await cdp.click('#commit-form button[type="submit"]');
+  await cdp.waitFor(`document.getElementById("commit-form").hidden && document.querySelectorAll("#ver-list .ver").length === 3`, 10000, "提交完成");
+  check(cli("comments", "get", "C002").status === "pending", "作者自己提交版本不会关掉 AI 还没处理的批注");
+
+  step("正在写批注时，别处改了稿件");
+  const before = Number(await cdp.eval(`document.body.dataset.build`));
+  const s3 = await find("teaching examples");
+  await cdp.drag(s3.start, s3.end);
+  await cdp.waitFor(`!document.getElementById("composer").hidden`, 5000, "批注框");
+  await cdp.type("#composer-body", "写到一半");
+  fs.appendFileSync(path.join(PAPER, "sections", "intro.tex"), "\nAn extra sentence.\n");
+  await cdp.waitFor(`(async () => { const t = document.querySelector('meta[name="prooftex-token"]').content; const s = await (await fetch("/api/state", { headers: { "X-ProofTeX-Token": t } })).json(); return s.shown_build.id > ${before} && !document.getElementById("btn-build").classList.contains("busy"); })()`, 60000, "自动编译");
+  await sleep(500);
+  check(await cdp.eval(`document.getElementById("composer-body").value === "写到一半" && document.body.dataset.build === "${before}"`), "在别处改稿后自动编译；正在写的批注不被打断");
+  const top0 = await cdp.eval(`document.getElementById("viewer").scrollTop`);
+  await cdp.click("#composer-cancel");
+  await cdp.waitFor(`document.getElementById("ask").open`, 3000, "放弃前确认");
+  await cdp.shot("08b-ask");
+  await cdp.click("#ask-yes");
+  await cdp.waitFor(`Number(document.body.dataset.build) > ${before}`, 60000, "写完后换上新结果");
+  check(Math.abs((await cdp.eval(`document.getElementById("viewer").scrollTop`)) - top0) < 40, "换上新的 PDF 时停在原来的位置");
+  fs.writeFileSync(path.join(PAPER, "sections", "intro.tex"), fs.readFileSync(path.join(PAPER, "sections", "intro.tex"), "utf-8").replace("\nAn extra sentence.\n", ""));
+
+  step("在别处运行的 AI：只用 git 提交");
+  const ifile = path.join(PAPER, "sections", "intro.tex");
+  fs.writeFileSync(ifile, fs.readFileSync(ifile, "utf-8").replace("Toy classifiers", "Small classifiers"));
+  const gc = spawnSync("git", ["commit", "-qam", "改用 Small\n\nC003: 语气已调整"], { cwd: PAPER, env, encoding: "utf-8" });
+  check(gc.status === 0, "外部提交", gc.stderr);
+  await cdp.waitFor(`Number(document.body.dataset.build) >= 6 && document.getElementById("change-summary").textContent.includes("改用 Small") && document.querySelector('#comment-list .item[data-id="C003"] .badge')?.textContent === "AI 已改，等你确认"`, 60000, "外部提交后自动更新");
+  check(cli("comments", "get", "C003").replies.at(-1)?.text === "语气已调整", "提交说明中的逐条说明写回批注，等作者确认");
+  await cdp.click("#tab-comments");
+  await cdp.click('#comment-list .item[data-id="C003"]');
+  await cdp.waitFor(`[...document.querySelectorAll('#comment-list .item[data-id="C003"] button')].some((b) => b.textContent === "确认")`, 5000, "确认按钮");
+  await cdp.shot("08c-handled");
+  await cdp.eval(`[...document.querySelectorAll('#comment-list .item[data-id="C003"] button')].find((b) => b.textContent === "确认").click()`);
+  await cdp.waitFor(`!document.querySelector('#comment-list .item[data-id="C003"]')`, 8000, "确认后关闭");
+  check(cli("comments", "get", "C003").status === "resolved", "作者点“确认”才关闭");
+  await cdp.click("#btn-versions");
+  await cdp.waitFor(`!document.getElementById("ver-menu").hidden && document.getElementById("ver-list").textContent.includes("改了 1 处")`, 8000, "版本列表");
+  const vers = await cdp.eval(`[...document.querySelectorAll("#ver-list .ver")].map((x) => x.innerText.replace(/\\s+/g, " "))`);
+  check(vers[0].includes("改用 Small") && vers[0].includes("最新") && vers[0].includes("改了 1 处") && vers[0].includes("全文语气更克制一些") && vers.at(-1).includes("最早的一版"),
+    "版本列表写明每一版的时间、改了几处、处理了哪些批注", vers);
+  await cdp.shot("09a-versions");
+  await cdp.click("#ver-list li:last-child .ver");
+  await cdp.waitFor(`Number(document.getElementById("change-count").textContent) >= 3`, 10000, "与初始版本对比");
+  const labels = await cdp.eval(`[...document.querySelectorAll("#change-list .item .head > span:first-child")].map((x) => x.textContent)`);
+  check(labels.length >= 3 && labels.every((x) => /^第 \d+ 页$/.test(x)), "可以选择与任一版本对比；新修订稿排好之前，页码也不出错", labels);
+  await cdp.shot("09-compare-initial");
+
+  step("修改分级：只看一类，批量保留，撤销");
+  const facts = await cdp.eval(`[...document.querySelectorAll("#change-list .facts")].map((x) => x.textContent)`);
+  check(facts.some((x) => x.includes("改为")), "改了数字的地方，先写明从多少改成多少", facts);
+  const total = Number(await text("#change-count"));
+  await cdp.click('#filter-kinds [data-kind="number"]');
+  const only = await cdp.eval(`({ items: document.querySelectorAll("#change-list .item").length, facts: document.querySelectorAll("#change-list .item .facts").length, keep: document.getElementById("btn-keep-all").textContent, chips: document.getElementById("filter-kinds").innerText })`);
+  check(only.items > 0 && only.items < total && only.facts === only.items && only.keep === `保留这 ${only.items} 处`, "点“数字”只列出改了数字的修改", only);
+  await cdp.shot("09c-filter");
+  await cdp.click("#btn-keep-all");
+  await cdp.waitFor(`document.getElementById("change-count").textContent === "${total - only.items}"`, 3000, "批量保留");
+  await cdp.click("#toast-undo");
+  await cdp.waitFor(`document.getElementById("change-count").textContent === "${total}"`, 3000, "撤销批量保留");
+  check(true, "只保留列出的这一类，并且可以撤销");
+  await cdp.click('#filter-kinds [data-kind=""]');
+  await cdp.eval(`(() => { const s = document.getElementById("filter-section"); s.value = [...s.options].find((o) => o.text.startsWith("Method")).value; s.dispatchEvent(new Event("change")); })()`);
+  const sec = await cdp.eval(`[...document.querySelectorAll("#change-list .item .head .where")].map((x) => x.title)`);
+  check(sec.length > 0 && sec.length < total && sec.every((x) => x.endsWith("method.tex")), "可以只看某一节的修改", sec);
+  await cdp.eval(`(() => { const s = document.getElementById("filter-section"); s.value = "*"; s.dispatchEvent(new Event("change")); })()`);
+
+  step("外部 AI 通过命令行交回");
+  await cdp.click("#tab-comments");
+  const st = ai("start", "C002");
+  check(st.stdout.includes("C002") && st.stdout.includes(" finish -m"), "AI 用 start 领取批注和说明");
+  await cdp.waitFor(`document.querySelector('#comment-list .item[data-id="C002"] .badge')?.textContent === "AI 处理中"`, 15000, "显示处理中");
+  fs.writeFileSync(ifile, fs.readFileSync(ifile, "utf-8").replace("Small classifiers", "Compact classifiers"));
+  ai("reply", "C002", "N 指训练样本吗？");
+  const fin = cli("finish", "-m", "补充说明");
+  check(fin.ok && fin.version, "外部 AI 用 finish 编译并交回新版本", fin.error);
+  await cdp.waitFor(`document.getElementById("tab-changes").classList.contains("on") && document.querySelector("#change-list .item.active")?.textContent.includes("Compact")`, 60000, "界面跳到外部 AI 的修改");
+  check(true, "交回后界面自动更新并跳到修改处");
+
+  noErrors();
+}
+
+/** 外观、窄窗口、引用检查和编译失败。 */
+async function part4() {
+  prepare();
+  const ifile = path.join(PAPER, "sections", "intro.tex");
+  check(cli("version", "init").ok, "准备稿件");
+  fs.writeFileSync(ifile, fs.readFileSync(ifile, "utf-8").replace("Toy classifiers", "Compact classifiers"));
+  check(cli("version", "commit", "-m", "改用 Compact").ok && cli("build").ok, "准备第二版");
+  const { cdp } = await openPage();
+  const { text } = cdp;
+  const ai = (...a) => spawnSync(PY, ["-B", "-m", "prooftex", ...a, "--project", PAPER], { cwd: REPO, env, encoding: "utf-8" });
+  await cdp.waitFor(`!document.getElementById("btn-marks").hidden && document.body.dataset.view`, 60000, "修订稿");
+
+  step("外观与窄窗口");
+  await cdp.click("#btn-more");
+  await cdp.click('[data-theme-set="dark"]');
+  await sleep(300);
+  await cdp.shot("09b-dark");
+  await cdp.click('[data-theme-set="light"]');
+  await cdp.eval(`document.getElementById("more-menu").hidden = true`);
+  const overlap = `(() => { const r = [...document.querySelectorAll("header button, header select")].filter((x) => x.offsetWidth).map((x) => x.getBoundingClientRect()).sort((a, b) => a.left - b.left); return r.some((x, i) => i && x.left < r[i - 1].right - 1); })()`;
+  for (const [w, h] of [[1280, 720], [820, 900]]) {
+    await cdp.send("Emulation.setDeviceMetricsOverride", { width: w, height: h, deviceScaleFactor: 1, mobile: false });
+    await sleep(1200);
+    const o = await cdp.eval(`(() => { const t = document.getElementById("toolbar"), v = document.getElementById("viewer"); return [t.scrollWidth - t.clientWidth, v.scrollWidth - v.clientWidth]; })()`);
+    check(o[0] <= 0 && o[1] <= 0 && !(await cdp.eval(overlap)), `窗口宽 ${w} 时工具栏和页面不溢出、按钮不重叠`, o);
+    await cdp.shot(`09c-width-${w}`);
+  }
+  check(await cdp.eval(`document.body.classList.contains("side-hidden") && document.body.classList.contains("left-hidden") && document.getElementById("rail").offsetWidth > 0`), "窗口拖窄后两侧栏自动收起，不盖住论文");
+  await cdp.shot("09d-narrow-page");
+  await cdp.send("Emulation.setDeviceMetricsOverride", { width: 1500, height: 1000, deviceScaleFactor: 1, mobile: false });
+  await sleep(600);
+
+  step("审稿意见：导入、标位置、AI 回复、导出");
+  await cdp.click("#m-review");
+  await cdp.type("#rvd-text", "Dear Author,\nthanks.\n\nReviewer 1:\n1. Only two datasets are used, not three.\n2. What is N?\n\nIt is unclear.\n\nReviewer 2:\nNice paper.\n\nPlease fix typos.");
+  await cdp.click("#rvd-split");
+  await cdp.waitFor(`document.querySelectorAll("#rvd-list li").length === 4`, 5000, "拆成四条");
+  await cdp.shot("09d-review-import");
+  await cdp.click("#rvd-list li:last-child .quiet"); // 合并到上一条
+  check(await cdp.eval(`document.querySelectorAll("#rvd-list li").length === 3 && document.querySelector("#rvd-list li:last-child textarea").value === "Nice paper.\\n\\nPlease fix typos."`), "审稿意见按审稿人和序号拆开，拆错的可以合并");
+  await cdp.click("#rvd-add");
+  await cdp.waitFor(`document.querySelectorAll("#comment-list .item").length === 3 && document.querySelectorAll("#comment-list .rv-head").length === 2`, 8000, "导入");
+  const rid = await cdp.eval(`document.querySelector("#comment-list .item").dataset.id`);
+  await cdp.click("#comment-list .item");
+  await cdp.waitFor(`document.querySelector("#comment-list .item.active .resp button")`, 3000, "选中一条审稿意见");
+  await cdp.eval(`[...document.querySelectorAll("#comment-list .item.active .resp button")].find((b) => b.textContent === "标出位置").click()`);
+  await sleep(500);
+  const spot = await cdp.find("all three synthetic datasets");
+  await cdp.drag(spot.start, spot.end);
+  await cdp.waitFor(`document.querySelector('#pages .hl[data-id="${rid}"]')`, 8000, "标出位置");
+  const placed = cli("comments", "get", rid);
+  check(placed.anchor?.file === "sections/method.tex" && placed.body.startsWith("Only two") && await cdp.eval(`document.getElementById("composer").hidden`), "给审稿意见标出论文里的位置，不另开批注框", placed.anchor?.line_start);
+  const asked = ai("comments").stdout;
+  check(asked.includes("审稿意见：Reviewer 1，意见 1") && asked.includes(`respond ${rid}`), "AI 读到审稿意见，以及怎么写给审稿人的回复");
+  const said = cli("respond", rid, "We now say “both”.", "--where", "sections/method.tex:15", "--agent", "Codex");
+  check(said.ok, "AI 写给审稿人的回复", said.error);
+  await cdp.waitFor(`document.querySelector("#comment-list .item.active .resp-text")?.textContent.includes("both")`, 10000, "回复显示出来");
+  await cdp.shot("09e-review");
+  await cdp.eval(`[...document.querySelectorAll("#comment-list .item.active .resp button")].find((b) => b.textContent === "改回复").click()`);
+  await cdp.type(`#sidebar [data-draft="resp:${rid}"]`, " Thank you.");
+  await cdp.click("#comment-list .item.active .resp .primary");
+  await cdp.waitFor(`document.querySelector("#comment-list .item.active .resp-head")?.textContent.includes("你写的") && document.getElementById("rv-progress").textContent === "已回复 1 / 3"`, 8000, "作者改回复");
+  check(cli("respond", rid, "again").error?.code === "author_edited", "作者改过的回复，AI 不会直接盖掉");
+  await cdp.click("#btn-letter");
+  await cdp.shot("09f-letter");
+  const letter = await cdp.eval(`(async () => { const r = await fetch("/api/letter?format=tex", { headers: { "X-ProofTeX-Token": document.querySelector('meta[name="prooftex-token"]').content } }); return r.text(); })()`);
+  check((await text("#letter-info")).includes("还有 2 条") && letter.includes("Thank you.") && letter.includes("all three synthetic datasets") && letter.includes("page 1"), "回复信里有意见、回复、改动后的文字和页码");
+  await cdp.click("#letter-dialog [data-close]");
+  await cdp.click("#rv-all");
+
+  step("引用检查");
+  fs.appendFileSync(ifile, "\nSee \\cite{nosuch2020}.\n");
+  await cdp.click("#btn-build");
+  await cdp.waitFor(`!document.getElementById("undef-warning").hidden`, 60000, "未定义引用提示");
+  check((await text("#undef-warning")).includes("nosuch2020"), "引用了不存在的文献时提示");
+
+  step("编译失败");
+  const main = path.join(PAPER, "main.tex");
+  fs.writeFileSync(main, fs.readFileSync(main, "utf-8").replace("\\maketitle", "\\maketitle\n\\undefinedcommandforsmoketest"));
+  await cdp.click("#btn-build");
+  await cdp.waitFor(`!document.getElementById("build-warning").hidden`, 120000, "编译失败提示");
+  const warn = await cdp.eval(`document.getElementById("build-warning-text").textContent`);
+  check(warn.includes("main.tex 第") && warn.includes("Undefined control sequence") && warn.includes("仍是上一次") && (await cdp.eval(`document.querySelectorAll(".page").length === 2`)), "编译失败时指出文件、行号和原因，并保留上一次结果", warn);
+  check(ai("comments").stdout.includes("Undefined control sequence"), "AI 用 comments 就能看到编译错误");
+  const t0 = Date.now();
+  const settled = await cdp.waitFor(`document.getElementById("mark-state").hidden && document.body.dataset.view && document.querySelector('.page[data-page="1"]')?.dataset.rendered === "1" && [...document.querySelectorAll("#pages .textLayer span")].some((x) => x.textContent.includes("See"))`, 60000, "编译失败后修订稿更新").catch(() => false);
+  check(settled, "编译失败后，上一次结果的修订稿照常排好", { ms: Date.now() - t0 });
+  check(await cdp.eval(`document.querySelector("#change-list .item .head").textContent.startsWith("第 1 页") && document.querySelectorAll("#pages .chg-bar").length === 1`), "文件末尾新增的段落也能定位");
+  await cdp.shot("10-build-failed");
+
+  noErrors();
+}
+
+async function part2() {
+  prepare();
+  check(cli("version", "init").ok && cli("build").ok, "准备第一份稿件");
+  const { server, cdp } = await openPage();
+  step("打开没有 git 的稿件");
+  const paper2 = path.join(WORK, "paper2");
+  copySample(paper2);
+  await cdp.click("#m-settings");
+  const setOk = await cdp.waitFor(`document.getElementById("settings-dialog").open && document.getElementById("main-select").value === "main.tex" && document.getElementById("engine-select").value === "xelatex" && document.getElementById("extra-list").textContent.includes("没有发现")`, 5000, "稿件设置").catch(() => false);
+  check(setOk, "稿件设置显示主文件、引擎和稿件文件夹以外的文件");
+  await cdp.shot("11-settings");
+  await cdp.click("#settings-close");
+  await cdp.click("#btn-project");
+  await cdp.waitFor(`document.getElementById("project-dialog").open && document.querySelectorAll("#browse-list li").length`, 5000, "稿件对话框打开");
+  check(await cdp.eval(`[...document.querySelectorAll("#browse-list li.tex .dir")].some((x) => x.textContent === "paper2") && document.getElementById("open-path").value.endsWith("part2")`), "可以浏览文件夹，含 .tex 的有标记");
+  await cdp.shot("12-open");
+  await cdp.eval(`document.getElementById("open-path").value = ${JSON.stringify(`"${paper2}"`)}`);
+  await cdp.click("#btn-open");
+  await cdp.waitFor(`document.getElementById("project-name").textContent === "paper2" && document.body.dataset.build === "1" && document.querySelector('.page[data-page="1"]')?.dataset.rendered === "1"`, 120000, "切换到新稿件并编译");
+  const ng = await cdp.eval(`({ init: !document.getElementById("btn-git-init").hidden, ver: document.getElementById("ver-box").hidden, items: document.querySelectorAll("#sidebar .item[data-id]").length, marks: document.querySelectorAll("#pages .hl, #pages .chg-bar").length })`);
+  check(ng.init && ng.ver && ng.items === 0 && ng.marks === 0, "没有 git 的稿件显示“用 git 管理版本”，批注互不混用", ng);
+  await cdp.click("#btn-git-init");
+  await cdp.waitFor(`document.getElementById("ask").open`, 3000, "确认框");
+  await cdp.click("#ask-yes");
+  await cdp.waitFor(`!document.getElementById("ver-box").hidden && document.querySelectorAll("#ver-list .ver").length === 1`, 10000, "初始化 git");
+  await cdp.waitFor(`document.getElementById("change-summary").textContent.includes("对比")`, 10000, "初始化后对比完成");
+  check(fs.existsSync(path.join(paper2, ".git")) && fs.readFileSync(path.join(paper2, ".gitignore"), "utf-8").includes("/build/"), "界面一键初始化 git，并忽略编译输出");
+
+  step("导入 zip");
+  const zipPath = path.join(WORK, "overleaf.zip");
+  const z = spawnSync(PY, ["-c", `import sys, zipfile, pathlib
+src = pathlib.Path(sys.argv[1]); out = zipfile.ZipFile(sys.argv[2], "w")
+[out.write(f, "my-paper/" + f.relative_to(src).as_posix()) for f in src.rglob("*") if f.is_file() and "build" not in f.parts]
+out.close()`, path.join(REPO, "prooftex", "sample"), zipPath], { encoding: "utf-8" });
+  check(z.status === 0, "生成测试用 zip", z.stderr);
+  await cdp.click("#btn-project");
+  await cdp.waitFor(`document.getElementById("project-dialog").open`, 5000, "稿件对话框打开");
+  const { root } = await cdp.send("DOM.getDocument", {});
+  const { nodeId } = await cdp.send("DOM.querySelector", { nodeId: root.nodeId, selector: "#zip-file" });
+  await cdp.send("DOM.setFileInputFiles", { nodeId, files: [zipPath] });
+  const zipDest = path.join(WORK, "unzipped");
+  await cdp.eval(`document.getElementById("zip-dest").value = ${JSON.stringify(zipDest)}`);
+  await cdp.click("#btn-import");
+  await cdp.waitFor(`document.getElementById("project-name").textContent === "unzipped" && document.body.dataset.build === "1" && document.querySelector('.page[data-page="1"]')?.dataset.rendered === "1"`, 120000, "zip 导入后编译");
+  check(fs.existsSync(path.join(zipDest, "main.tex")) && fs.existsSync(path.join(zipDest, "sections", "method.tex")), "zip 解压时去掉了唯一的顶层文件夹");
+  await cdp.click("#btn-project");
+  await cdp.waitFor(`document.querySelectorAll("#recent-list li").length === 2`, 5000, "最近打开有另外 2 个稿件");
+  check(true, "最近打开列出另外 2 个稿件");
+  await cdp.click("#project-close");
+
+  step("服务中断后恢复");
+  await cdp.eval(`document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "g", bubbles: true }))`);
+  await cdp.waitFor(`!document.getElementById("general-form").hidden`, 5000, "整篇批注框");
+  await cdp.type("#general-body", "写到一半服务停了");
+  const errorsBefore = pageErrors.length;
+  server.kill();
+  await cdp.waitFor(`!document.getElementById("offline").hidden`, 30000, "连接不上的提示");
+  await cdp.shot("12-offline");
+  check(await cdp.eval(`document.getElementById("offline-text").textContent.includes("start.cmd") && document.getElementById("btn-reload").hidden`), "服务停止后提示怎么恢复");
+  await cdp.click("#general-form button[type=submit]");
+  await cdp.waitFor(`document.getElementById("general-error").textContent.includes("连接不上")`, 5000, "提交失败的提示");
+  await startServer([]);
+  await cdp.waitFor(`document.getElementById("offline").hidden`, 20000, "自动恢复");
+  check(await cdp.eval(`document.getElementById("general-body").value === "写到一半服务停了" && !document.getElementById("general-form").hidden`), "服务重启后自动接上，没写完的批注还在");
+  pageErrors.splice(errorsBefore); // 断开期间浏览器自己记录的网络错误
+  await cdp.click("#general-form button[type=submit]");
+  await cdp.waitFor(`document.getElementById("general-form").hidden && document.getElementById("sidebar").textContent.includes("写到一半服务停了")`, 10000, "恢复后提交");
+  check(true, "恢复后批注可以正常提交");
+
+  step("第一次使用：欢迎页");
+  await startServer([], PORT + 1, { PROOFTEX_HOME: path.join(WORK, "home2") });
+  await cdp.send("Page.navigate", { url: `http://127.0.0.1:${PORT + 1}/` });
+  await cdp.waitFor(`document.getElementById("welcome") && !document.getElementById("welcome").hidden && !document.getElementById("w-sample").hidden`, 10000, "欢迎页");
+  await sleep(2500);
+  await cdp.shot("13-welcome");
+  check(await cdp.eval(`document.querySelector("main").hidden`), "没有打开稿件时显示欢迎页");
+
+  noErrors();
+}
+
+/** 句子跨页、修订稿排得慢、深色页面、提示的位置。 */
+async function part3() {
+  prepare();
+  const intro = path.join(PAPER, "sections", "intro.tex");
+  const rows = Array.from({ length: 24 }, (_, i) => `Observation ${i + 1} shows that the measured value stays stable when trial number ${i + 1} is repeated under the same conditions, that no other setting has to be adjusted between two runs, that the order of the runs makes no visible difference to the outcome, and that the remaining error is small compared with the spread of the repeated measurements in all of the settings considered here.`);
+  fs.writeFileSync(intro, `\\section{Introduction}\n${rows.join("\n")}\n`);
+  check(cli("version", "init").ok && cli("build").ok, "准备稿件");
+  const { cdp } = await openPage();
+
+  step("跨页的句子");
+  await cdp.eval(`document.querySelector('.page[data-page="2"]').scrollIntoView({ block: "center" })`);
+  await waitRendered(cdp, 2);
+  await sleep(500);
+  const spot = await cdp.eval(`(() => { // 第 1 页最后一行正文
+    const page = document.querySelector('.page[data-page="1"]');
+    page.scrollIntoView({ block: "end" });
+    const s = [...page.querySelectorAll(".textLayer span")].filter((x) => x.textContent.trim().length > 30).map((x) => x.getBoundingClientRect()).sort((a, b) => b.top - a.top)[0];
+    return [s.left + 60, s.top + s.height / 2]; })()`);
+  await sleep(300);
+  await cdp.mouse("mouseMoved", ...spot, 0);
+  await cdp.waitFor(`document.querySelector(".line-add")`, 3000, "行首的“+”");
+  await cdp.click(".line-add");
+  await cdp.waitFor(`!document.getElementById("composer").hidden`, 3000, "批注框");
+  const both = (cls) => `[1, 2].map((n) => document.querySelectorAll('.page[data-page="' + n + '"] .hl${cls}').length)`;
+  const quote = await cdp.text("#composer-quote"), drawn = await cdp.eval(both(".pending-new"));
+  check(/^Observation \d+ shows.*here\.$/.test(quote) && drawn[0] > 0 && drawn[1] > 0, "跨页的句子取完整，写批注时两页都标出", { quote, drawn });
+  await cdp.type("#composer-body", "这句太啰嗦。");
+  await cdp.click('#composer button[type="submit"]');
+  await cdp.waitFor(`document.querySelector('.balloon[data-id="C001"]')`, 8000, "保存");
+  await sleep(600);
+  const saved = await cdp.eval(both(`[data-id="C001"]`));
+  check(saved[0] > 0 && saved[1] > 0 && (await cdp.eval(`document.querySelectorAll('.balloon[data-id="C001"]').length`)) === 1, "保存后两页都有高亮，便签只有一张", saved);
+  await cdp.shot("14-across-pages");
+  await cdp.key("Escape");
+  const tail = await cdp.eval(`(() => { const e = document.querySelector('.page[data-page="2"] .hl[data-id="C001"]'); e.scrollIntoView({ block: "center" }); const r = e.getBoundingClientRect(); return [r.left + 20, r.top + r.height / 2]; })()`);
+  await sleep(300);
+  await cdp.clickAt(...tail);
+  await cdp.waitFor(`document.querySelector('.balloon[data-id="C001"].active')`, 3000, "点后一页的高亮");
+  check(true, "点后一页上的那部分，也能选中这条批注");
+
+  step("修订稿还没排好时");
+  await cdp.eval(`(() => { const f = window.fetch; window.fetch = async (u, o) => { if (String(u).startsWith("/api/markup")) await new Promise((r) => setTimeout(r, 5000)); return f(u, o); }; })()`);
+  fs.writeFileSync(intro, fs.readFileSync(intro, "utf-8").replace("Observation 1 shows", "Observation 1 clearly indicates"));
+  await cdp.waitFor(`document.body.dataset.build === "2" && document.body.dataset.view === "" && document.getElementById("rail-change-count").textContent === "1" && document.querySelector("#pages .chg-ins")`, 60000, "先换上普通 PDF");
+  const early = await cdp.eval(`({ busy: document.getElementById("btn-marks").classList.contains("busy"), bar: !document.getElementById("progress").hidden, note: document.getElementById("mark-state").textContent, items: document.querySelectorAll("#change-list .item").length })`);
+  check(early.busy && early.bar && early.note.includes("正在把修改排进正文") && early.items === 1, "修订稿没排好时，先显示新的 PDF、修改列表和进度", early);
+  await cdp.shot("15-plain-first");
+  const kept = await cdp.eval(both(`[data-id="C001"]`));
+  check(kept[0] > 0 && kept[1] > 0, "重新编译后，跨页的批注仍然两页都标出", kept);
+  await cdp.waitFor(`document.body.dataset.view !== "" && !document.getElementById("btn-marks").classList.contains("busy") && document.getElementById("progress").hidden`, 60000, "换上修订稿");
+  check(true, "修订稿排好后自动换上，进度消失");
+  await cdp.eval(`document.activeElement.blur()`);
+  await cdp.key("j");
+  await cdp.waitFor(`!document.getElementById("chg-pop").hidden && document.querySelector("#chg-pop .keep") && document.body.classList.contains("side-hidden")`, 3000, "在页面上取舍");
+  check(true, "右侧收起时，J 跳到修改并在页面上给出保留和撤回");
+  await sleep(500);
+  await cdp.shot("16-change-on-page");
+  const zoom0 = await cdp.text("#zoom-label");
+  await cdp.key("c");
+  await cdp.waitFor(`document.activeElement?.closest("#chg-pop") && document.activeElement.tagName === "TEXTAREA"`, 3000, "页面上的评论框");
+  await cdp.send("Input.insertText", { text: "为什么改这里？" });
+  await cdp.click("#chg-pop .chg-comments .primary");
+  await cdp.waitFor(`document.querySelector("#chg-pop .thread")?.textContent.includes("为什么改这里")`, 8000, "评论留在小窗里");
+  check(await cdp.eval(`!(${SIDE})`) && (await cdp.text("#zoom-label")) === zoom0, "评论一处修改时，就在页面上写，右侧不展开、页面不缩放");
+  const asked = cli("comments", "list").comments.map((c) => c.id).sort().at(-1);
+  spawnSync(PY, ["-B", "-m", "prooftex", "reply", asked, "原句不够明确。", "--agent", "Codex", "--project", PAPER], { cwd: REPO, env, encoding: "utf-8" });
+  await cdp.waitFor(`document.querySelector("#chg-pop .thread")?.textContent.includes("原句不够明确")`, 12000, "回复出现在小窗里");
+  check(true, "AI 的回复直接出现在开着的小窗里");
+  await cdp.shot("16b-comment-on-page");
+  cli("author", "resolve", asked);
+
+  step("提示不盖住便签；深色页面");
+  cli("version", "commit", "-m", "改写第 1 句");
+  spawnSync(PY, ["-B", "-m", "prooftex", "reply", "C001", "想先确认：要压缩到多少词？", "--agent", "Codex", "--project", PAPER], { cwd: REPO, env, encoding: "utf-8" });
+  await cdp.waitFor(`!document.getElementById("toast").hidden && document.getElementById("toast-text").textContent.includes("Codex")`, 15000, "提示");
+  const covers = await cdp.eval(`(() => { const t = document.getElementById("toast").getBoundingClientRect(); return { x: Math.round(t.left), hit: [...document.querySelectorAll(".balloon, .popover:not([hidden])")].some((n) => { const r = n.getBoundingClientRect(); return r.left < t.right && r.right > t.left && r.top < t.bottom && r.bottom > t.top; }), side: t.left <= 20 || innerWidth - t.right <= 72 }; })()`);
+  check(covers.side && !covers.hit, "提示在角落，不盖住便签", covers);
+  await cdp.click('[data-theme-set="dark"]');
+  await cdp.click("#m-paper");
+  check(await cdp.eval(`getComputedStyle(document.querySelector(".page canvas")).filter.includes("invert") && document.getElementById("m-paper").getAttribute("aria-checked") === "true"`), "深色外观下可以让论文页面也变暗");
+  await cdp.eval(`document.querySelector('.page[data-page="1"]').scrollIntoView({ block: "end" })`);
+  await sleep(600);
+  await cdp.shot("17-dark-paper");
+  await cdp.click('[data-theme-set="light"]');
+  check(await cdp.eval(`getComputedStyle(document.querySelector(".page canvas")).filter === "none" && document.getElementById("m-paper").hidden`), "换回浅色后页面恢复原样");
+  step("看某一版改了什么；恢复旧版本");
+  await cdp.click("#btn-versions");
+  await cdp.waitFor(`document.querySelectorAll("#ver-list li").length === 2`, 5000, "版本列表");
+  await cdp.shot("18-version-actions");
+  await cdp.eval(`[...document.querySelectorAll("#ver-list li:first-child .link")].find((b) => b.textContent === "这一版改了什么").click()`);
+  await cdp.waitFor(`document.getElementById("btw-dialog").open && document.querySelectorAll("#btw-list li .diff").length === 1`, 8000, "两个版本之间的改动");
+  check(await cdp.eval(`document.querySelector("#btw-list del")?.textContent.includes("shows") && document.querySelector("#btw-list ins")?.textContent.includes("clearly")`), "可以看任意两个旧版本之间改了什么");
+  await cdp.shot("19-between");
+  await cdp.click("#btw-close");
+  const buildNow = Number(await cdp.eval(`document.body.dataset.build`));
+  await cdp.click("#btn-versions");
+  await cdp.eval(`[...document.querySelectorAll("#ver-list li:last-child .link")].find((b) => b.textContent === "恢复到这一版").click()`);
+  await cdp.waitFor(`document.getElementById("ask").open`, 3000, "恢复前确认");
+  await cdp.click("#ask-yes");
+  await cdp.waitFor(`Number(document.body.dataset.build) > ${buildNow} && document.querySelectorAll("#ver-list .ver").length === 3`, 60000, "恢复并重新编译");
+  check(fs.readFileSync(intro, "utf-8").includes("Observation 1 shows") && (await cdp.eval(`document.querySelector("#ver-list .ver-name").textContent`)).includes("恢复到“初始版本”"), "恢复旧版本：稿件变回去，并存为新版本，之后的版本还在");
+
+  step("翻译选中的文字");
+  const asked2 = [], batches = [];
+  const mock = http.createServer((req, res) => {
+    let raw = "";
+    req.on("data", (d) => { raw += d; });
+    req.on("end", () => {
+      if (req.method === "GET") { res.writeHead(200, { "Content-Type": "application/json" }); return res.end(JSON.stringify({ data: [{ id: "toy-model" }, { id: "toy-mini" }] })); }
+      const ps = [...JSON.parse(raw).messages[0].content.matchAll(/<p id="(\d+)" to="[^"]+">\n([\s\S]*?)\n<\/p>/g)];
+      if (ps.length) { batches.push(ps.map((m) => m[2])); return setTimeout(() => { res.writeHead(200, { "Content-Type": "application/json" }); res.end(JSON.stringify({ choices: [{ message: { content: ps.map((m) => `<p id="${m[1]}">译：${m[2].length < 80 ? m[2] : "试验重复进行时，测得的数值保持稳定，两次运行之间不需要调整其他设置。".repeat(Math.ceil(m[2].length / 110))}</p>`).join("\n") }, finish_reason: "stop" }] })); }, 300); }
+      asked2.push({ url: req.url, auth: req.headers.authorization, body: JSON.parse(raw) });
+      setTimeout(() => { res.writeHead(200, { "Content-Type": "application/json" }); res.end(JSON.stringify({ choices: [{ message: { content: `第 ${asked2.length} 次译文：观察表明测量值保持稳定。` }, finish_reason: "stop" }] })); }, 700);
+    });
+  });
+  await new Promise((r) => mock.listen(0, "127.0.0.1", r));
+  try {
+    const picked = await cdp.find("stays stable");
+    await cdp.drag(picked.start, picked.end);
+    await cdp.waitFor(`!document.getElementById("composer").hidden`, 5000, "批注框");
+    await cdp.click("#composer-translate");
+    await cdp.waitFor(`document.getElementById("tr-dialog").open`, 5000, "第一次用先选服务");
+    check(asked2.length === 0 && await cdp.eval(`document.getElementById("tr-agent-id").value === ""`), "第一次点翻译先让作者选用什么翻译，不擅自发送");
+    await cdp.shot("20-translate-agent");
+    await cdp.click('[name="tr-via"][value="api"]');
+    await cdp.eval(`(() => { const set = (id, v) => { const n = document.getElementById(id); n.value = v; n.dispatchEvent(new Event("change", { bubbles: true })); }; set("tr-provider", ""); set("tr-url", "http://127.0.0.1:${mock.address().port}/v1"); set("tr-key", "sk-smoke"); })()`);
+    await cdp.waitFor(`[...document.getElementById("tr-model").options].some((o) => o.value === "toy-mini")`, 8000, "模型列表");
+    check(await cdp.eval(`document.getElementById("tr-effort").disabled`), "填好密钥后自动列出模型；没选模型时不能选思考强度");
+    await cdp.eval(`(() => { const set = (id, v) => { const n = document.getElementById(id); n.value = v; n.dispatchEvent(new Event("change", { bubbles: true })); }; set("tr-model", "toy-model"); set("tr-effort", "low"); })()`);
+    await cdp.shot("20b-translate-api");
+    await cdp.click('#tr-form button[type="submit"]');
+    await cdp.waitFor(`document.querySelector("#composer-tr .spinner")`, 5000, "正在翻译");
+    await cdp.waitFor(`document.querySelector(".tr-text")?.textContent.includes("第 1 次译文")`, 10000, "译文");
+    check(asked2[0].auth === "Bearer sk-smoke" && asked2[0].body.messages[0].content.includes("stays stable"), "保存后接着翻译，只发送选中的文字", asked2[0].body.messages[0].content.slice(-80));
+    await cdp.shot("21-translated");
+    await cdp.click("#composer-translate");
+    check(asked2.length === 1, "同一段文字不重复请求");
+    await cdp.eval(`[...document.querySelectorAll(".tr-foot button")].find((b) => b.textContent === "重新翻译").click()`);
+    await cdp.waitFor(`document.querySelector(".tr-text")?.textContent.includes("第 2 次译文")`, 10000, "重新翻译");
+    check(!(await cdp.eval(`fetch("/api/translate/settings", { headers: { "X-ProofTeX-Token": document.querySelector('meta[name="prooftex-token"]').content } }).then((r) => r.text())`)).includes("sk-smoke"), "密钥不会传回界面");
+    await cdp.click("#composer-cancel");
+    check(await cdp.eval(`document.getElementById("composer").hidden && !document.querySelector(".tr-text")`), "关掉批注框，译文一起收起");
+    check(asked2[0].body.model === "toy-model" && asked2[0].body.reasoning_effort === "low", "按选的模型和思考强度请求", JSON.stringify(asked2[0].body).slice(0, 120));
+
+    step("翻译整段和全文");
+    const part = await cdp.find("synthetic fixture");
+    await cdp.drag(part.start, part.end);
+    await cdp.waitFor(`!document.getElementById("composer").hidden && !document.getElementById("composer-translate-para").hidden`, 5000, "译整段按钮");
+    await cdp.shot("21b-composer-buttons");
+    const n0 = asked2.length;
+    await cdp.click("#composer-translate-para");
+    await cdp.waitFor(`document.querySelector(".tr-text")`, 10000, "整段译文");
+    const sent = asked2[n0].body.messages[0].content.split("<passage>\n")[1];
+    check(sent.length > 60 && sent.includes("synthetic fixture for ProofTeX"), "只选几个字，也能翻译整个段落", sent.slice(0, 200));
+    await cdp.waitFor(`document.querySelector("#composer .tr-open")`, 15000, "整段译文存到译文页");
+    await cdp.click("#composer .tr-open");
+    await cdp.waitFor(`document.querySelector("#ft-list .ft-p.active > .ft-t")?.textContent.includes("次译文")`, 15000, "在译文页看");
+    const placed = await cdp.eval(`(() => { const p = document.querySelector("#ft-list .ft-p.active"); return { own: p.querySelector(".ft-o").textContent.includes("synthetic fixture"), pick: document.querySelector("#ft-list .ft-pick")?.textContent || "" }; })()`);
+    check(placed.own && placed.pick.includes("stays stable") && placed.pick.includes("第 2 次译文"), "批注框里译的整段和零散几个字，都显示在右侧译文里", placed);
+    await cdp.shot("21c-kept-translation");
+    await cdp.click("#ft-list .ft-pick button");
+    await cdp.waitFor(`!document.querySelector("#ft-list .ft-pick")`, 5000, "移除零散译文");
+    const n1 = asked2.length;
+    await cdp.click("#composer-translate-para");
+    await sleep(500);
+    check(asked2.length === n1 && await cdp.eval(`document.querySelector("#composer .tr-text")?.textContent.includes("次译文")`), "译过的不重复请求");
+    await cdp.click("#composer-cancel");
+    await cdp.eval(`(() => { document.getElementById("tab-translation").click(); if (document.body.classList.contains("side-hidden")) document.getElementById("btn-side").click(); })()`);
+    await cdp.waitFor(`document.querySelectorAll("#ft-list .ft-p").length > 5`, 15000, "全文分段");
+    check(batches.length === 0, "打开译文页不会自己发送");
+    await cdp.shot("22-fulltext-before");
+    const spot = await cdp.find("stays stable");
+    await cdp.clickAt((spot.start[0] + spot.end[0]) / 2, spot.start[1]);
+    await cdp.waitFor(`document.querySelector(".ft-p.active .ft-s.on")?.textContent.includes("stays stable") && document.querySelector(".tr-mark.one")`, 5000, "PDF 上点一句");
+    check(await cdp.eval(`document.getElementById("composer").hidden`), "在 PDF 上点一句：右侧选中同一句，原文里标出来");
+    const gap = await cdp.eval(`Math.abs(document.querySelector(".tr-mark.one").getBoundingClientRect().top + 8 - ${spot.start[1]})`);
+    check(gap < 14, "标出的是点的那一句，不是旁边相似的句子", gap);
+    await cdp.shot("22b-sentence");
+    await cdp.eval(`[...document.querySelectorAll(".ft-act button")].find((b) => b.textContent === "译这一句").click()`);
+    await cdp.waitFor(`document.querySelector(".ft-p.active .ft-t")?.textContent.startsWith("译：")`, 8000, "一句的译文");
+    const said = await cdp.eval(`document.querySelector(".ft-s.on").textContent`);
+    check(batches.length === 1 && batches[0].length === 1 && batches[0][0] === said, "只发送这一句", batches[0]?.[0]?.slice(0, 80));
+    await cdp.shot("22c-sentence-done");
+    const shown = Date.now();
+    await cdp.click("#btn-tr");
+    await cdp.waitFor(`document.querySelectorAll(".balloon.tnote").length === 2 && document.querySelector(".tr-spot.one") && document.querySelector(".tr-spot.para")`, 20000, "一句的译文便签");
+    step(`便签出现用了 ${Date.now() - shown} 毫秒`);
+    const tie = await cdp.eval(NOTE_TIES);
+    check(tie.n === 2 && tie.bad.length === 0, "打开“译文”：只译了一句的连到这一句，批注框里译的整段连到那一段", tie);
+    await cdp.shot("22c2-sentence-note");
+    await cdp.click("#btn-tr");
+    check(await cdp.eval(`!document.querySelector(".tnote, .tr-spot")`), "关掉“译文”，页边的译文收起");
+    await cdp.eval(`document.querySelector(".ft-s.on").click()`);
+    await cdp.eval(`[...document.querySelectorAll(".ft-act button")].find((b) => b.textContent === "译整段").click()`);
+    await cdp.waitFor(`[...document.querySelectorAll(".ft-act button")].some((b) => b.textContent === "重译整段")`, 8000, "一段的译文");
+    check(batches.length === 2 && batches[1].length === 1 && batches[1][0].length > said.length, "再点一次回到整段，可以译整段");
+    await cdp.shot("22d-paragraph-done");
+    await cdp.click("#ft-both");
+    await cdp.eval(`document.getElementById("ft-all").click()`);
+    await cdp.waitFor(`document.getElementById("ask").open || document.querySelector("#ft-list .ft-t")`, 5000, "开始翻译");
+    if (await cdp.eval(`document.getElementById("ask").open`)) await cdp.click("#ask-yes");
+    await cdp.waitFor(`document.getElementById("ft-all").textContent === "全部重译" && !document.getElementById("ft-all").hidden`, 30000, "全文译完");
+    const paras = await cdp.eval(`[...document.querySelectorAll("#ft-list .ft-p")].map((n) => n.querySelector(".ft-t")?.textContent || "")`);
+    check(paras.every((t) => /^译：|次译文/.test(t)) && batches.length < paras.length, `全文 ${paras.length} 段分 ${batches.length} 批译完`, paras.filter((t) => !t).length);
+    await cdp.eval(`document.querySelectorAll("#ft-list .ft-p")[${Math.floor(0.7 * 10)}].click()`);
+    await cdp.waitFor(`document.querySelector(".tr-mark")`, 3000, "标出原文");
+    await new Promise((r) => setTimeout(r, 700));
+    await cdp.shot("23-fulltext");
+    await cdp.click("#ft-only");
+    const was = batches.length;
+    const fitted = await cdp.text("#zoom-label");
+    await cdp.click("#zoom-in");
+    await cdp.waitFor(`document.getElementById("zoom-label").textContent !== "${fitted}"`, 5000, "放大");
+    const zoomed = await cdp.text("#zoom-label");
+    await cdp.eval(`location.reload()`);
+    await cdp.waitFor(`document.readyState === "complete" && Number(document.body.dataset.build) > 0 && document.querySelector(".page[data-rendered]")`, 30000, "重新打开");
+    check(await cdp.text("#zoom-label") === zoomed, "重新打开后沿用上次的缩放比例", { fitted, zoomed });
+    await cdp.click("#zoom-label");
+    await cdp.waitFor(`localStorage.getItem("prooftex.zoom") === "null" && document.getElementById("zoom-label").textContent !== "${zoomed}"`, 5000, "回到适合宽度");
+    await cdp.eval(`document.getElementById("tab-translation").click()`);
+    await cdp.waitFor(`document.getElementById("ft-all").textContent === "全部重译" && !document.getElementById("ft-all").hidden`, 15000, "译文还在");
+    check(batches.length === was, "重新打开后译文还在，不重复请求");
+    await cdp.eval(`document.getElementById("tab-comments").click()`);
+
+    step("页面上显示或隐藏批注、译文");
+    await cdp.eval(`document.body.classList.contains("side-hidden") || document.getElementById("btn-side").click()`);
+    await cdp.waitFor(`document.body.classList.contains("side-hidden")`, 3000, "收起右侧");
+    await cdp.click("#btn-tr");
+    await cdp.waitFor(`document.querySelectorAll(".balloon.tnote").length > 5`, 10000, "译文便签");
+    await cdp.eval(`document.querySelector('.page[data-page="1"]').scrollIntoView({ block: "start" })`);
+    await sleep(700);
+    const ties = await cdp.eval(NOTE_TIES);
+    check(ties.n > 5 && ties.bad.length === 0, "右侧收起时，每段译文在页边有一张便签，引线的起点在对应的段落上", ties);
+    const starts = await cdp.eval(`[...document.querySelectorAll(".leader.tnote")].map((l) => Math.round(l.closest("svg").getBoundingClientRect().top + Number(l.getAttribute("points").split(" ")[0].split(",")[1])))`);
+    check(new Set(starts).size === starts.length, "特别长的一段分成几份时，每份连到自己的那几行", starts);
+    const stack = await cdp.eval(`[...document.querySelectorAll(".margin")].every((m) => { const r = [...m.querySelectorAll(".balloon")].map((n) => n.getBoundingClientRect()).sort((a, b) => a.top - b.top); return r.every((x, i) => !i || x.top >= r[i - 1].bottom - 0.5); })`);
+    check(stack, "译文和批注的便签互不重叠");
+    await cdp.shot("24-margin-notes");
+    const here = await cdp.find("makes no visible");
+    await cdp.clickAt((here.start[0] + here.end[0]) / 2, here.start[1]);
+    await cdp.waitFor(`document.querySelector(".balloon.tnote.active .ft-act") && document.querySelector(".tr-mark")`, 5000, "点原文选中便签");
+    const open = await cdp.eval(`(() => { const n = document.querySelector(".balloon.tnote.active .b-body"); return n.scrollHeight <= n.clientHeight + 1 || n.clientHeight > innerHeight / 2; })()`);
+    check(open && batches.length === was && await cdp.eval(`document.getElementById("composer").hidden && document.body.classList.contains("side-hidden")`), "点论文里的一段：展开它的译文，不弹批注框，也不重新请求");
+    await cdp.shot("24b-note-active");
+    await cdp.clickAt((here.start[0] + here.end[0]) / 2, here.start[1]);
+    await cdp.waitFor(`!document.querySelector(".balloon.tnote.active")`, 3000, "再点收起");
+    await cdp.eval(`document.querySelector("#pages .chg-bar").scrollIntoView({ block: "center" })`);
+    await sleep(500);
+    const fixed = await cdp.find("shows that the measured");
+    await cdp.clickAt(fixed.start[0] + 8, fixed.start[1]);
+    await cdp.waitFor(`document.querySelector(".balloon.tnote.active")`, 5000, "点改过的句子");
+    check(await cdp.eval(`document.getElementById("chg-pop").hidden && !document.querySelector("#pages .chg-line.active")`), "开着译文时，点改过的句子先看译文，不弹修改");
+    const bar = await cdp.eval(`(() => { const r = document.querySelector("#pages .chg-bar").getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })()`);
+    await cdp.clickAt(...bar);
+    await cdp.waitFor(`!document.getElementById("chg-pop").hidden`, 5000, "点竖线看修改");
+    await cdp.shot("24e-bar-change");
+    await cdp.key("Escape");
+    await cdp.clickAt(fixed.start[0] + 8, fixed.start[1]);
+    await sleep(300);
+    if (await cdp.eval(`!!document.querySelector(".balloon.tnote.active")`)) await cdp.clickAt(fixed.start[0] + 8, fixed.start[1]);
+    await sleep(300);
+    const seen = `document.querySelectorAll("#pages .hl, .balloon:not(.tnote)").length`;
+    const before = await cdp.eval(seen), listed = await cdp.eval(`document.querySelectorAll("#comment-list .item").length`);
+    await cdp.click("#btn-notes");
+    check(before > 0 && await cdp.eval(seen) === 0 && await cdp.eval(`document.querySelectorAll("#comment-list .item").length`) === listed, "关掉“批注”：页面上不再显示，右侧列表还在", { before, listed });
+    await cdp.eval(`location.reload()`);
+    await cdp.waitFor(`document.readyState === "complete" && document.querySelectorAll(".balloon.tnote").length > 5`, 30000, "重新打开");
+    check(await cdp.eval(seen) === 0 && batches.length === was, "两个开关的状态重新打开后还在");
+    await cdp.shot("24c-only-translation");
+    await cdp.click("#btn-notes");
+    check(await cdp.eval(seen) === before, "再打开“批注”，页面上照原样显示", await cdp.eval(seen));
+    const main = path.join(PAPER, "main.tex");
+    fs.writeFileSync(main, fs.readFileSync(main, "utf-8").replace(/\\documentclass\[/, "\\documentclass[twocolumn,"));
+    await cdp.waitFor(`document.querySelector(".margin.left .tnote") && document.querySelector(".margin:not(.left) .tnote")`, 60000, "双栏稿的译文便签");
+    await sleep(1500);
+    const two = await cdp.eval(NOTE_TIES);
+    const sides = await cdp.eval(`[...document.querySelectorAll(".leader.tnote")].every((l) => { const p = l.getAttribute("points").split(" ").map((q) => Number(q.split(",")[0])), left = !!document.querySelector('.margin.left [data-id="' + l.dataset.id + '"]'); return left === p[2] < p[0]; })`);
+    check(two.n > 2 && two.bad.length === 0 && sides, "双栏稿：左栏的译文放左页边，右栏的放右页边，引线都连到原文", { two, sides });
+    await cdp.shot("24d-two-columns");
+    await cdp.click("#btn-tr");
+  } finally { mock.close(); }
+  noErrors();
+}
+
+/** 每张译文便签的引线起点，应落在它标出的原文边上。 */
+const NOTE_TIES = `(() => {
+  const bad = [], lines = [...document.querySelectorAll(".leader.tnote")];
+  for (const l of lines) {
+    const [x, y] = l.getAttribute("points").split(" ")[0].split(",").map(Number), s = l.closest("svg").getBoundingClientRect();
+    const near = [...document.querySelectorAll('.tr-spot[data-id="' + l.dataset.id + '"]')].some((n) => { const r = n.getBoundingClientRect(); return Math.min(Math.abs(s.left + x - r.right), Math.abs(s.left + x - r.left)) < 10 && s.top + y > r.top && s.top + y < r.bottom + 4; });
+    if (!near || !document.querySelector('.balloon[data-id="' + l.dataset.id + '"]')) bad.push(l.dataset.id);
+  }
+  return { n: lines.length, bad };
+})()`;
+
+let fatal = null;
+try {
+  await Promise.race([[part1, part2, part3, part4][PART - 1](), sleep(480000).then(() => { throw new Error("整体超时（480s）"); })]);
+} catch (e) {
+  fatal = String(e.stack || e);
+  console.log(`ERROR ${fatal}`);
+  const cdp = globalThis.cdpForDebug;
+  if (cdp) {
+    try {
+      await cdp.shot(`99-error-${PART}`);
+      console.log("DOM", JSON.stringify(await cdp.eval(`({
+        pages: document.querySelectorAll('.page').length,
+        rendered: [...document.querySelectorAll('.page')].map((p) => p.dataset.rendered || ""),
+        empty: document.getElementById('empty').hidden ? null : document.getElementById('empty').textContent,
+        build: document.body.dataset.build, ai: document.getElementById('ai-text').textContent, toast: document.getElementById('toast-text').textContent,
+        canvas: [...document.querySelectorAll('.page canvas')].map((c) => c.width + 'x' + c.height),
+        viewer: (() => { const r = document.getElementById('viewer').getBoundingClientRect(); return [r.width, r.height]; })(),
+      })`)));
+    } catch (e2) { console.log("调试信息获取失败", String(e2)); }
+  }
+} finally {
+  for (const p of procs.reverse()) { try { p.kill(); } catch { /* 已退出 */ } }
+  await sleep(1500);
+  try { fs.rmSync(WORK, { recursive: true, force: true, maxRetries: 12, retryDelay: 500 }); } catch (e) { console.log(`临时文件夹没能删掉（下次运行时会清理）：${e.message}`); }
+  const failed = checks.filter((c) => !c.ok).length;
+  fs.writeFileSync(path.join(SHOTS, `result-${PART}.json`), JSON.stringify({ checks, pageErrors, fatal }, null, 2));
+  console.log(`\n${checks.length - failed}/${checks.length} 通过${fatal ? "（中途出错）" : ""}`);
+  process.exit(failed || fatal ? 1 : 0); // 不等待残留的计时器或连接
+}

@@ -1,0 +1,41 @@
+\section{Method and Results 方法与结果}
+\label{sec:method}
+
+The loss is defined as
+\begin{equation}
+  \mathcal{L}(\theta) = -\frac{1}{N}\sum_{i=1}^{N} \log p_\theta(y_i \mid x_i).
+  \label{eq:loss}
+\end{equation}
+损失函数如式~\eqref{eq:loss}~所示。
+
+% 重复句 A（第二次出现）
+Our method significantly improves accuracy.
+
+% 本句是验收清单中“选择第二章一句话”的目标句
+The improvement is consistent across all three synthetic datasets.
+该提升在三个合成数据集上保持一致。
+
+\begin{table}[ht]
+  \centering
+  \caption{Synthetic accuracy (\%). 合成准确率。}
+  \label{tab:acc}
+  \begin{tabular}{lcc}
+    \toprule
+    Method & Dataset-A & Dataset-B \\
+    \midrule
+    Baseline & 71.2 & 68.4 \\
+    Ours     & 74.9 & 70.1 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+% 无文本图片：测试框选批注
+\begin{figure}[ht]
+  \centering
+  \includegraphics[width=0.4\linewidth]{figures/blocks.png}
+  \caption{A text-free synthetic figure. 无文字的合成插图。}
+  \label{fig:blocks}
+\end{figure}
+
+As shown in Table~\ref{tab:acc}, the gap is small but positive~\cite{roe2021bench}.
+如表~\ref{tab:acc}~所示，差距较小但为正。

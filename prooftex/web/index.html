@@ -1,0 +1,419 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="prooftex-token" content="__PROOFTEX_TOKEN__">
+  <meta name="prooftex-ui" content="__PROOFTEX_UI__">
+  <title>ProofTeX</title>
+  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
+  <link rel="stylesheet" href="/static/vendor/pdfjs/pdf_viewer.css">
+  <link rel="stylesheet" href="/static/app.css">
+  <script type="module" src="/static/app.js"></script>
+</head>
+<body class="no-project side-hidden left-hidden">
+  <svg id="icons" aria-hidden="true">
+    <symbol id="i-down" viewBox="0 0 16 16"><path d="M4 6.5l4 4 4-4"/></symbol>
+    <symbol id="i-up" viewBox="0 0 16 16"><path d="M4 9.5l4-4 4 4"/></symbol>
+    <symbol id="i-prev" viewBox="0 0 16 16"><path d="M9.5 4l-4 4 4 4"/></symbol>
+    <symbol id="i-next" viewBox="0 0 16 16"><path d="M6.5 4l4 4-4 4"/></symbol>
+    <symbol id="i-minus" viewBox="0 0 16 16"><path d="M3.5 8h9"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 16 16"><path d="M3.5 8h9M8 3.5v9"/></symbol>
+    <symbol id="i-close" viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8"/></symbol>
+    <symbol id="i-find" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4"/><path d="M10 10l3.5 3.5"/></symbol>
+    <symbol id="i-more" viewBox="0 0 16 16"><path d="M3.5 8h.01M8 8h.01M12.5 8h.01" stroke-width="2.4"/></symbol>
+    <symbol id="i-side" viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="M10 3v10"/></symbol>
+    <symbol id="i-left" viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="M6 3v10"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 16 16"><path d="M2 12.5v-9h4l1.5 2H14v7z"/></symbol>
+    <symbol id="i-check" viewBox="0 0 16 16"><path d="M3.5 8.5l3 3 6-7"/></symbol>
+    <symbol id="i-undo" viewBox="0 0 16 16"><path d="M5.5 3L2.5 6l3 3M2.5 6h7a4 4 0 0 1 0 8H6"/></symbol>
+    <symbol id="i-gear" viewBox="0 0 16 16"><path d="M2.5 4.5h6M12 4.5h1.5M2.5 11.5H4M7.5 11.5h6"/><circle cx="10.2" cy="4.5" r="1.7"/><circle cx="5.8" cy="11.5" r="1.7"/></symbol>
+    <symbol id="i-save" viewBox="0 0 16 16"><path d="M8 2.5v7.5M5 7.2L8 10l3-2.8M2.8 11v2.5h10.4V11"/></symbol>
+    <symbol id="i-link" viewBox="0 0 16 16"><path d="M2.5 4.5l3 3-3 3M8 11.5h5.5"/></symbol>
+    <symbol id="i-keys" viewBox="0 0 16 16"><rect x="1.5" y="4" width="13" height="8.5" rx="1.5"/><path d="M4.2 6.8h.01M7 6.8h.01M9.6 6.8h.01M12 6.8h.01M5 9.8h6"/></symbol>
+    <symbol id="i-build" viewBox="0 0 16 16"><path d="M13 8a5 5 0 1 1-1.6-3.7M13 2.5v3h-3"/></symbol>
+  </svg>
+
+  <header id="toolbar">
+    <button type="button" id="btn-left" class="quiet icon needs-project" aria-label="显示或隐藏章节" title="显示或隐藏章节和写作进度（[）" aria-controls="left"><svg class="i"><use href="#i-left"/></svg></button>
+    <button id="btn-project" type="button" class="quiet" title="打开或导入稿件">
+      <img src="/static/favicon.svg" alt="" width="22" height="22"><span id="project-name">ProofTeX</span><svg class="i"><use href="#i-down"/></svg></button>
+    <button id="btn-build" type="button" class="quiet needs-project" title="重新生成 PDF（Ctrl+S）"><svg class="i"><use href="#i-build"/></svg><span id="build-label">编译</span></button>
+    <span class="grow"></span>
+    <span class="group needs-project" id="nav-box">
+      <span id="page-label"><input id="page-input" inputmode="numeric" aria-label="页码" value="1"><span id="page-total">/ 1 页</span></span>
+      <span class="sep"></span><button id="zoom-out" type="button" class="quiet icon" aria-label="缩小" title="缩小（-）"><svg class="i"><use href="#i-minus"/></svg></button>
+      <button id="zoom-label" type="button" class="quiet" title="适合宽度（0）">100%</button>
+      <button id="zoom-in" type="button" class="quiet icon" aria-label="放大" title="放大（+）"><svg class="i"><use href="#i-plus"/></svg></button>
+      <span class="sep"></span><button id="btn-find" type="button" class="quiet icon" aria-label="查找" title="在论文中查找（Ctrl+F）"><svg class="i"><use href="#i-find"/></svg></button>
+    </span>
+    <span class="grow"></span>
+    <span id="show-box" class="group needs-project" role="group" aria-label="在页面上显示">
+      <button type="button" id="btn-notes" class="quiet" aria-pressed="true" title="在页面上显示或隐藏批注">批注</button>
+      <button type="button" id="btn-tr" class="quiet" aria-pressed="false" title="在页边显示或隐藏译文，用线连到对应的原文">译文</button>
+      <button type="button" id="btn-marks" class="quiet" aria-pressed="true" title="在正文中显示或隐藏修订：删除的文字带删除线，新增的文字带下划线" hidden>修订</button>
+    </span>
+    <span id="ver-box" class="group">
+      <button type="button" id="btn-versions" aria-haspopup="true" aria-expanded="false" aria-controls="ver-menu"><span class="where">对比</span><span id="ver-label"></span><svg class="i"><use href="#i-down"/></svg></button>
+      <button type="button" id="btn-commit">保存版本</button>
+    </span>
+    <button type="button" id="btn-git-init" class="needs-project" hidden title="在稿件文件夹中建立 git 仓库，保存当前内容为初始版本">开启版本记录</button>
+    <button type="button" id="btn-side" class="quiet icon needs-project" aria-label="显示或隐藏右侧栏" title="显示或隐藏右侧栏（\）"><svg class="i"><use href="#i-side"/></svg></button>
+    <button type="button" id="btn-more" class="quiet icon" aria-label="更多" title="更多" aria-haspopup="menu" aria-expanded="false"><svg class="i"><use href="#i-more"/></svg></button>
+    <div id="progress" hidden></div>
+  </header>
+  <div id="ver-menu" class="menu" role="dialog" aria-label="选择对比的版本" hidden>
+    <p class="where">选一个版本，PDF 上会标出现在的内容和它的不同。</p>
+    <ol id="ver-list"></ol>
+  </div>
+  <div id="more-menu" class="menu" role="menu" hidden>
+    <button type="button" role="menuitem" id="m-settings" class="needs-project"><svg class="i"><use href="#i-gear"/></svg>稿件设置</button>
+    <button type="button" role="menuitem" id="m-download" class="needs-project"><svg class="i"><use href="#i-save"/></svg>下载 PDF</button>
+    <button type="button" role="menuitem" id="m-download-rev" class="needs-project" hidden title="PDF 中带有删除线和下划线，可以发给合作者或审稿人"><svg class="i"><use href="#i-save"/></svg>下载带修订的 PDF</button>
+    <button type="button" role="menuitem" id="m-review" class="needs-project"><svg class="i"><use href="#i-plus"/></svg>导入审稿意见</button>
+    <button type="button" role="menuitem" id="m-ai"><svg class="i"><use href="#i-link"/></svg>连接 AI</button>
+    <button type="button" role="menuitem" id="m-translate"><svg class="i"><use href="#i-gear"/></svg>翻译设置</button>
+    <button type="button" role="menuitem" id="m-keys"><svg class="i"><use href="#i-keys"/></svg>快捷键<kbd>?</kbd></button>
+    <div class="menu-theme" role="group" aria-label="外观">
+      <button type="button" data-theme-set="auto">跟随系统</button><button type="button" data-theme-set="light">浅色</button><button type="button" data-theme-set="dark">深色</button></div>
+    <button type="button" role="menuitemcheckbox" aria-checked="false" id="m-paper" class="needs-project" title="把白纸黑字反过来显示，图片的颜色也会变；下载的 PDF 不受影响" hidden><svg class="i"><use href="#i-check"/></svg>论文页面也用深色</button>
+    <div id="about" class="where"></div>
+  </div>
+
+  <div id="offline" class="bar bad" role="alert" hidden><span id="offline-text"></span> <button type="button" id="btn-reload">刷新页面</button></div>
+  <div id="build-warning" class="bar warn" role="alert" hidden>
+    <span id="build-warning-text"></span>
+    <details><summary>查看日志</summary><pre id="build-log"></pre></details>
+  </div>
+  <div id="undef-warning" class="bar warn" hidden></div>
+
+  <main>
+    <aside id="left" class="needs-project" aria-label="章节和写作进度">
+      <div class="split" id="split-left" role="separator" aria-orientation="vertical" aria-label="调整左侧栏宽度" tabindex="0" title="拖动调整宽度，双击恢复默认"></div>
+      <div id="out-head"><div class="out-top"><strong>章节</strong><span class="grow"></span><button type="button" id="left-close" class="quiet icon" aria-label="关闭左侧栏" title="关闭左侧栏（[）"><svg class="i"><use href="#i-close"/></svg></button></div>
+        <span id="out-sum" class="where" role="status"></span><div id="out-bar" aria-hidden="true"></div></div>
+      <ul id="out-list"></ul>
+    </aside>
+    <div class="edge needs-project" id="edge-left"><button type="button" aria-controls="left"><svg class="i"><use href="#i-prev"/></svg></button></div>
+    <section id="viewer" tabindex="-1" aria-label="论文">
+      <form id="find-bar" role="search" hidden>
+        <input id="find-text" type="text" aria-label="查找内容" placeholder="在论文中查找" spellcheck="false" autocomplete="off">
+        <span id="find-count" class="where" role="status"></span>
+        <button type="button" id="find-prev" class="quiet icon" aria-label="上一个" title="上一个（Shift+Enter）"><svg class="i"><use href="#i-up"/></svg></button>
+        <button type="submit" id="find-next" class="quiet icon" aria-label="下一个" title="下一个（Enter）"><svg class="i"><use href="#i-down"/></svg></button>
+        <button type="button" id="find-close" class="quiet icon" aria-label="关闭查找" title="关闭（Esc）"><svg class="i"><use href="#i-close"/></svg></button>
+      </form>
+      <div id="pages"></div>
+      <div id="empty" hidden></div>
+      <div id="chg-pop" class="popover" hidden></div>
+      <form id="composer" class="popover" hidden>
+        <div class="pop-title"><strong>写批注</strong> <span id="composer-where" class="where"></span></div>
+        <blockquote id="composer-quote"></blockquote>
+        <div id="composer-tr" aria-live="polite" hidden></div>
+        <textarea id="composer-body" rows="3" aria-label="批注内容" placeholder="想怎么改，或者想问什么？" required></textarea>
+        <div class="row">
+          <button type="submit" class="primary" title="Ctrl+Enter">保存批注</button>
+          <button type="button" id="composer-cancel" title="Esc">取消</button>
+          <span class="grow"></span>
+          <button type="button" id="composer-translate" class="quiet" title="翻译选中的文字：英文译成中文，中文译成英文">翻译</button>
+          <button type="button" id="composer-translate-para" class="quiet" title="翻译这段文字所在的整个段落">译整段</button>
+          <button type="button" id="composer-edit" class="quiet" title="不经过 AI，自己改这一处的 LaTeX 源码">自己改源码</button>
+        </div>
+        <div id="composer-error" class="error" role="alert"></div>
+      </form>
+      <form id="editor" class="popover" hidden>
+        <div class="pop-title"><strong>改源码</strong> <span id="editor-where" class="where"></span></div>
+        <textarea id="editor-text" rows="6" aria-label="LaTeX 源码" spellcheck="false"></textarea>
+        <div class="row">
+          <button type="submit" class="primary" title="Ctrl+Enter">保存并编译</button>
+          <button type="button" id="editor-cancel" title="Esc">取消</button>
+          <span id="editor-error" class="error" role="alert"></span>
+        </div>
+      </form>
+    </section>
+
+    <div class="edge needs-project" id="edge-side"><button type="button" aria-controls="sidebar"><svg class="i"><use href="#i-next"/></svg></button></div>
+    <nav id="rail" class="needs-project" aria-label="展开批注、修改或译文">
+      <button type="button" id="rail-ai" class="quiet" aria-label="查看 AI 的进展" hidden><span class="dot"></span>AI</button>
+      <button type="button" id="rail-comments" class="quiet" title="展开批注列表">批注<span id="rail-comment-count" class="count"></span></button>
+      <button type="button" id="rail-changes" class="quiet" title="展开修改列表">修改<span id="rail-change-count" class="count"></span></button>
+      <button type="button" id="rail-translation" class="quiet" title="翻译全文，和原文对照着看">译文</button>
+    </nav>
+    <aside id="sidebar" class="needs-project" aria-label="批注、修改和译文">
+      <div class="split" id="split-side" role="separator" aria-orientation="vertical" aria-label="调整右侧栏宽度" tabindex="0" title="拖动调整宽度，双击恢复默认"></div>
+      <section id="ai-bar" aria-live="polite" hidden>
+        <div class="ai-head"><strong id="ai-title"></strong><span id="ai-time" class="where"></span><span class="grow"></span>
+          <button type="button" id="ai-stop" title="AI 已经关掉或不再继续时使用：批注恢复为待处理。不会关闭 AI 本身">不再等待</button>
+          <button type="button" id="ai-close" class="quiet icon" aria-label="收起"><svg class="i"><use href="#i-close"/></svg></button></div>
+        <div id="ai-text"></div>
+      </section>
+      <div class="tabs" role="tablist">
+        <button type="button" role="tab" id="tab-comments" class="on" aria-selected="true" aria-controls="panel-comments">批注<span id="comment-count" class="count"></span></button>
+        <button type="button" role="tab" id="tab-changes" aria-selected="false" aria-controls="panel-changes">修改<span id="change-count" class="count"></span></button>
+        <button type="button" role="tab" id="tab-translation" aria-selected="false" aria-controls="panel-translation">译文<span id="translation-count" class="count"></span></button>
+      </div>
+      <section id="panel-comments" class="panel" role="tabpanel" aria-labelledby="tab-comments">
+        <div id="review-bar" class="list-head" hidden>
+          <div class="seg" role="group" aria-label="列出哪些批注"><button type="button" id="rv-all">全部批注</button><button type="button" id="rv-only">审稿意见</button></div>
+          <span class="grow"></span>
+          <span id="rv-progress" class="where"></span>
+          <button type="button" id="btn-letter">导出回复信</button></div>
+        <div id="comment-tools" class="list-head"><button type="button" id="btn-general" title="不针对某一处，对全文提要求（G）"><svg class="i"><use href="#i-plus"/></svg>整篇批注</button>
+          <span class="grow"></span>
+          <label class="where" id="show-closed-box"><input type="checkbox" id="show-closed"> 显示已关闭</label>
+          <button type="button" id="btn-close-all" class="quiet">全部关闭</button></div>
+        <form id="general-form" hidden>
+          <textarea id="general-body" rows="3" aria-label="整篇批注" placeholder="例如：全文语气更克制；摘要压缩到 150 词"></textarea>
+          <div class="row"><button type="submit" class="primary" title="Ctrl+Enter">保存批注</button><button type="button" id="general-cancel">取消</button>
+            <span id="general-error" class="error" role="alert"></span></div>
+        </form>
+        <ol id="comment-list" class="list"></ol>
+        <p id="ai-hint" class="where" hidden>批注写好后，直接对你的 AI 说“处理我的批注”。<button type="button" class="link" id="ai-hint-open">怎么连接 AI</button></p>
+      </section>
+      <section id="panel-changes" class="panel" role="tabpanel" aria-labelledby="tab-changes" hidden>
+        <div id="change-nav" class="list-head" hidden>
+          <button type="button" id="chg-prev" class="icon" aria-label="上一处" title="上一处（K）"><svg class="i"><use href="#i-up"/></svg></button>
+          <button type="button" id="chg-next" class="icon" aria-label="下一处" title="下一处（J）"><svg class="i"><use href="#i-down"/></svg></button>
+          <span id="change-progress" class="where"></span>
+          <span class="grow"></span>
+          <button type="button" id="btn-keep-all" class="quiet">全部保留</button>
+          <button type="button" id="btn-revert-all" class="quiet" title="撤回还没有保留的全部修改">全部撤回</button></div>
+        <div id="change-filter" hidden>
+          <div id="filter-kinds" role="group" aria-label="只看某一类修改"></div>
+          <div class="filter-more"><select id="filter-section" aria-label="只看某一节"></select>
+            <label class="where"><input type="checkbox" id="hide-kept"> 隐藏已保留</label></div>
+        </div>
+        <p id="mark-state" class="where" role="status" hidden></p>
+        <ol id="change-list" class="list"></ol>
+        <div id="change-summary"></div>
+      </section>
+      <section id="panel-translation" class="panel" role="tabpanel" aria-labelledby="tab-translation" hidden>
+        <div class="ft-bar">
+          <div class="seg" role="group" aria-label="显示方式"><button type="button" id="ft-only">译文</button><button type="button" id="ft-both">对照</button></div>
+          <span class="grow"></span>
+          <button type="button" id="ft-all"></button>
+          <button type="button" id="ft-set" class="quiet icon" title="翻译设置" aria-label="翻译设置"><svg class="i"><use href="#i-gear"/></svg></button>
+        </div>
+        <div id="ft-run" hidden><progress id="ft-progress"></progress><span id="ft-count" class="where" role="status"></span><button type="button" id="ft-stop">停止</button></div>
+        <div id="ft-error" class="error" role="alert"></div>
+        <ol id="ft-list" class="list"></ol>
+      </section>
+    </aside>
+  </main>
+
+  <section id="welcome" hidden>
+    <div class="w-actions">
+      <h1>在排好版的论文上改稿</h1>
+      <p>选中一句话写下批注，AI 按批注改 LaTeX 源码。改了哪里，直接标在 PDF 上，由你逐处决定去留。</p>
+      <div class="w-buttons">
+        <button type="button" id="w-open" class="primary">打开稿件文件夹</button>
+        <button type="button" id="w-zip">导入 zip</button>
+        <button type="button" id="w-sample">打开示例稿件</button>
+      </div>
+      <div id="w-tools" class="notice" hidden></div>
+      <div id="w-recent" hidden><h2>最近打开</h2><ol class="recent"></ol></div>
+      <p class="where">稿件留在原来的文件夹里。ProofTeX 不上传任何内容；AI 由你自己打开，它读到的内容会发给它的服务商。</p>
+    </div>
+    <div class="w-proof" aria-hidden="true">
+      <div class="w-sheet">
+        <h3>4&ensp;Results</h3>
+        <p>Table 1 reports the accuracy of both methods. The improvement is consistent across
+          <mark><del>all three</del> <ins>both</ins> synthetic datasets</mark><span class="w-note"><strong>你</strong>表里只有两个数据集，改成一致。<span><strong>AI</strong>已改为 both。</span></span>, and the gap widens as the
+          number of training examples grows.</p>
+        <p>We repeat every run with five random seeds and report the mean.</p>
+      </div>
+    </div>
+  </section>
+
+  <form id="commit-form" class="popover" hidden>
+    <div class="pop-title"><strong>保存版本</strong></div>
+    <label for="commit-msg" class="where">这一版改了什么</label>
+    <input id="commit-msg" type="text" placeholder="例如：按批注修改第 2 节" autocomplete="off">
+    <div id="commit-info" class="where"></div>
+    <div class="row">
+      <button type="submit" class="primary">保存版本</button>
+      <button type="button" id="commit-cancel">取消</button>
+    </div>
+    <div id="commit-error" class="error" role="alert"></div>
+  </form>
+  <div id="toast" role="status" hidden><span id="toast-text"></span><button type="button" id="toast-undo">撤销</button></div>
+
+  <dialog id="ask" aria-labelledby="ask-title">
+    <form method="dialog">
+      <h2 id="ask-title"></h2><p id="ask-body"></p>
+      <div class="row end"><button value="no" id="ask-no">取消</button><button value="yes" id="ask-yes" class="primary"></button></div>
+    </form>
+  </dialog>
+
+  <dialog id="review-dialog" aria-labelledby="rvd-title">
+    <div class="dlg-head"><h2 id="rvd-title">导入审稿意见</h2><button type="button" class="quiet icon" data-close aria-label="关闭"><svg class="i"><use href="#i-close"/></svg></button></div>
+    <div id="rvd-paste">
+      <p>把编辑部来信里的审稿意见整段粘贴进来，会按审稿人和序号拆成一条条批注。</p>
+      <textarea id="rvd-text" rows="14" aria-label="审稿意见" spellcheck="false" placeholder="Reviewer 1:&#10;1. The baseline in Table 2 is weak…&#10;2. …&#10;&#10;Reviewer 2:&#10;1. …"></textarea>
+      <div class="row end"><button type="button" id="rvd-split" class="primary">拆成一条条</button></div>
+    </div>
+    <div id="rvd-check" hidden>
+      <p id="rvd-count"></p>
+      <ol id="rvd-list"></ol>
+      <label id="rvd-round-box"><input type="checkbox" id="rvd-round"> 这是新一轮审稿的意见（回复信只包含最近一轮）</label>
+      <div class="row end"><button type="button" id="rvd-back">返回重新粘贴</button><button type="button" id="rvd-add" class="primary"></button></div>
+    </div>
+    <div id="rvd-error" class="error" role="alert"></div>
+  </dialog>
+
+  <dialog id="letter-dialog" aria-labelledby="letter-title">
+    <div class="dlg-head"><h2 id="letter-title">导出回复信</h2><button type="button" class="quiet icon" data-close aria-label="关闭"><svg class="i"><use href="#i-close"/></svg></button></div>
+    <p id="letter-info"></p>
+    <p class="where">按来信的顺序列出每条意见、你的回复和改动后的文字，附页码和章节。寄出前请通读一遍。</p>
+    <div class="row end"><button type="button" id="letter-tex">LaTeX（.tex）</button><button type="button" id="letter-docx" class="primary">Word（.docx）</button></div>
+  </dialog>
+
+  <dialog id="btw-dialog" aria-labelledby="btw-title">
+    <div class="dlg-head"><h2 id="btw-title">两个版本之间的改动</h2><button type="button" id="btw-close" class="quiet icon" data-close aria-label="关闭"><svg class="i"><use href="#i-close"/></svg></button></div>
+    <div class="grid"><label for="btw-base">从</label><select id="btw-base"></select><label for="btw-head">到</label><select id="btw-head"></select></div>
+    <p id="btw-note" class="where"></p>
+    <ol id="btw-list"></ol>
+  </dialog>
+
+  <dialog id="keys-dialog" aria-labelledby="keys-title">
+    <div class="dlg-head"><h2 id="keys-title">快捷键和鼠标操作</h2><button type="button" class="quiet icon" data-close aria-label="关闭"><svg class="i"><use href="#i-close"/></svg></button></div>
+    <dl id="keys-list">
+      <dt>选中文字</dt><dd>写批注；双击可选一个词</dd>
+      <dt>行首的 <kbd>+</kbd></dt><dd>批注鼠标停过的那一句；直接从页边点则取整行，句子不完整时自动取到整句</dd>
+      <dt>指向图、表、公式</dt><dd>批注整体</dd>
+      <dt><kbd>Alt</kbd> 加拖动</dt><dd>框选任意区域写批注</dd>
+      <dt><kbd>G</kbd></dt><dd>对整篇稿件写批注</dd>
+      <dt><kbd>J</kbd> <kbd>K</kbd></dt><dd>下一处、上一处修改</dd>
+      <dt><kbd>A</kbd> <kbd>R</kbd> <kbd>C</kbd></dt><dd>保留、撤回、评论选中的修改</dd>
+      <dt><kbd>Ctrl</kbd> <kbd>Enter</kbd></dt><dd>保存正在写的内容</dd>
+      <dt><kbd>Ctrl</kbd> <kbd>S</kbd></dt><dd>编译</dd>
+      <dt><kbd>Ctrl</kbd> <kbd>F</kbd></dt><dd>在论文中查找</dd>
+      <dt><kbd>+</kbd> <kbd>-</kbd> <kbd>0</kbd></dt><dd>放大、缩小、适合宽度；也可按住 Ctrl 滚动滚轮</dd>
+      <dt>右侧“译文”</dt><dd>点一句（在 PDF 上点也行），译这一句或整段；<kbd>←</kbd> <kbd>→</kbd> 换句子</dd>
+      <dt>顶栏的批注、译文、修订</dt><dd>分别显示或隐藏；打开“译文”后，点论文里的一句就能在页边翻译</dd>
+      <dt><kbd>[</kbd> <kbd>\</kbd></dt><dd>显示或隐藏左侧的章节、右侧栏；拖动两栏的边线可以调整宽度</dd>
+      <dt><kbd>Esc</kbd></dt><dd>关闭当前弹出的内容</dd>
+    </dl>
+  </dialog>
+
+  <dialog id="tr-dialog" aria-labelledby="tr-title">
+    <form id="tr-form">
+      <div class="dlg-head"><h2 id="tr-title">翻译设置</h2><button type="button" class="quiet icon" data-close aria-label="关闭"><svg class="i"><use href="#i-close"/></svg></button></div>
+      <p>翻译选中的文字、整段或全文时，那些文字会发给你在这里选的服务。没有点翻译的时候不会发送任何内容。</p>
+      <div class="tr-via" role="radiogroup" aria-label="用什么翻译">
+        <label><input type="radio" name="tr-via" value="agent"> 这台电脑上的 AI 工具</label>
+        <label><input type="radio" name="tr-via" value="api"> 大模型 API</label>
+      </div>
+      <div id="tr-agent" class="grid">
+        <label for="tr-agent-id">工具</label><select id="tr-agent-id"></select>
+        <label for="tr-agent-model">模型</label><div class="tr-pick"><select id="tr-agent-model"></select><input id="tr-agent-model-x" type="text" aria-label="模型名称" placeholder="模型名称" spellcheck="false" autocomplete="off" hidden></div>
+        <label for="tr-agent-effort">思考强度</label><select id="tr-agent-effort"></select>
+        <span></span><div id="tr-agent-state" class="where tr-state" role="status"></div>
+      </div>
+      <p id="tr-agent-note" class="where"></p>
+      <div id="tr-api" class="grid">
+        <label for="tr-provider">服务商</label><select id="tr-provider"></select>
+        <label for="tr-format" class="tr-custom">接口格式</label><select id="tr-format" class="tr-custom"><option value="openai">OpenAI 兼容</option><option value="anthropic">Anthropic</option></select>
+        <label for="tr-url" class="tr-custom">接口地址</label><input id="tr-url" class="tr-custom" type="text" spellcheck="false" autocomplete="off" placeholder="例如 https://api.example.com/v1">
+        <label for="tr-key">密钥</label><input id="tr-key" type="password" spellcheck="false" autocomplete="off">
+        <label for="tr-model">模型</label><div class="tr-pick"><select id="tr-model"></select><input id="tr-model-x" type="text" aria-label="模型名称" placeholder="服务商文档里的模型名称" spellcheck="false" autocomplete="off" hidden></div>
+        <label for="tr-effort">思考强度</label><select id="tr-effort"></select>
+        <span></span><div id="tr-api-state" class="where tr-state" role="status"></div>
+      </div>
+      <p id="tr-api-note" class="where">密钥以明文保存在这台电脑的用户目录里，不会进入稿件文件夹。</p>
+      <div class="grid"><label for="tr-target">译成</label><select id="tr-target"><option value="auto">自动：英文译成中文，中文译成英文</option><option value="zh">中文</option><option value="en">英文</option></select></div>
+      <div id="tr-error" class="error" role="alert"></div>
+      <div class="row end"><span id="tr-test-out" class="where" role="status"></span><span class="grow"></span><button type="button" id="tr-test" title="保存设置，并翻译一句固定的例句">保存并试译一句</button><button type="submit" class="primary">保存</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="ai-dialog" aria-labelledby="ai-dlg-title">
+    <div class="dlg-head"><h2 id="ai-dlg-title">连接 AI</h2><button type="button" id="ai-dialog-close" class="quiet icon" data-close aria-label="关闭"><svg class="i"><use href="#i-close"/></svg></button></div>
+    <p>你的 AI 在它自己的窗口里运行，通过命令行读你的批注、回复你、交回修改。每台电脑只需设置一次。</p>
+    <section>
+      <h3>装给这台电脑上的 AI</h3>
+      <p>在终端运行一次，然后重新打开你的 AI。Claude Code、Codex、OpenCode、Pi、Copilot、Antigravity 都能用；装了 Orca 时，按它管理的 AI 分发：</p>
+      <pre class="cmd" id="ai-cmd-install"></pre>
+      <div id="ai-wsl"><p>AI 装在 WSL 里时，在 WSL 中运行这一条：</p><pre class="cmd" id="ai-cmd-wsl"></pre></div>
+    </section>
+    <section>
+      <h3>其他 AI</h3>
+      <p>让它先运行下面的命令，看完就知道怎么用：</p>
+      <pre class="cmd" id="ai-cmd-skill"></pre>
+    </section>
+    <section>
+      <h3>AI 在隔离环境或另一台电脑里</h3>
+      <p>那边读不到这台电脑上的设置。如果能用 ssh 连到这台电脑，在那边运行一次（<code>windows</code> 换成你连接时用的主机名）：</p>
+      <pre class="cmd" id="ai-cmd-ssh"></pre>
+    </section>
+    <section>
+      <h3>之后</h3>
+      <p>在 PDF 上写好批注，对 AI 说“看看我的批注”或“处理我的批注”。它的回复会出现在批注下面，修改会标在 PDF 上。</p>
+    </section>
+  </dialog>
+
+  <dialog id="project-dialog" aria-labelledby="project-title">
+    <div class="dlg-head"><h2 id="project-title">打开稿件</h2><button type="button" id="project-close" class="quiet icon" data-close aria-label="关闭"><svg class="i"><use href="#i-close"/></svg></button></div>
+    <div id="tools-missing" class="notice" hidden></div>
+    <section id="recent-section" hidden>
+      <h3>最近打开</h3>
+      <ol id="recent-list" class="recent"></ol>
+    </section>
+    <section>
+      <h3>从文件夹打开</h3>
+      <div class="row">
+        <button type="button" id="browse-up" class="icon" aria-label="上一级文件夹" title="上一级"><svg class="i"><use href="#i-up"/></svg></button>
+        <input id="open-path" type="text" aria-label="文件夹路径" placeholder="粘贴路径，或在下面选择" spellcheck="false">
+        <button type="button" id="btn-open" class="primary">打开</button>
+      </div>
+      <ul id="browse-list" aria-label="子文件夹"></ul>
+      <p id="browse-note" class="where"></p>
+    </section>
+    <section id="zip-section">
+      <h3>导入 zip</h3>
+      <p class="where">Overleaf：Menu，Download，Source。也可以把 zip 直接拖进窗口。</p>
+      <div class="row"><input id="zip-file" type="file" aria-label="zip 文件" accept=".zip,application/zip"></div>
+      <div class="row">
+        <input id="zip-dest" type="text" aria-label="解压到" placeholder="解压到（默认：文档\ProofTeX 稿件\压缩包名）" spellcheck="false">
+        <button type="button" id="btn-import">导入</button>
+      </div>
+    </section>
+    <section id="sample-section" hidden>
+      <div class="row"><span>还没有稿件？用示例试一遍。</span><span class="grow"></span><button type="button" id="btn-sample">打开示例稿件</button></div>
+    </section>
+    <div id="project-error" class="error" role="alert"></div>
+  </dialog>
+
+  <dialog id="settings-dialog" aria-labelledby="settings-title">
+    <div class="dlg-head"><h2 id="settings-title">稿件设置</h2><button type="button" id="settings-close" class="quiet icon" data-close aria-label="关闭"><svg class="i"><use href="#i-close"/></svg></button></div>
+    <p id="current-path" class="where"></p>
+    <div id="detect-notice" class="notice" hidden></div>
+    <div class="grid">
+      <label for="main-select">主文件</label><select id="main-select"></select>
+      <label for="engine-select">编译引擎</label>
+      <span><select id="engine-select">
+        <option value="xelatex">XeLaTeX</option><option value="pdflatex">pdfLaTeX</option><option value="lualatex">LuaLaTeX</option>
+      </select> <span id="engine-reason" class="where"></span></span>
+      <label for="auto-build">自动编译</label>
+      <label><input type="checkbox" id="auto-build"> 在其他编辑器里保存稿件后，自动更新 PDF</label>
+    </div>
+    <div id="rc-row" class="notice" hidden>
+      <span>稿件带有 latexmkrc。它可以执行任意命令，所以默认不使用。确认来源可信、且编译需要它时再启用。</span>
+      <button type="button" id="btn-trust">信任并启用</button>
+    </div>
+    <section id="extra-section">
+      <h3>稿件文件夹以外的文件</h3>
+      <p class="where">编译时用到、随稿件一起对比和保存。已自动识别图片目录和文献库的引用。</p>
+      <ul id="extra-list"></ul>
+      <div class="row">
+        <input id="extra-add" type="text" aria-label="添加路径" placeholder="例如 ../shared/references.bib" spellcheck="false">
+        <button type="button" id="btn-extra-add">添加</button>
+      </div>
+    </section>
+    <div id="settings-error" class="error" role="alert"></div>
+    <div class="row"><button type="button" id="btn-save-config" class="primary">保存并编译</button>
+      <span id="config-msg" class="where"></span></div>
+  </dialog>
+  <div id="drop-hint" hidden>松开鼠标，导入这个 zip</div>
+</body>
+</html>

@@ -1,0 +1,46 @@
+// node --test tests/web/
+import assert from "node:assert/strict";
+import test from "node:test";
+import { clientRectToPdf, dragRect, mergeLineRects, pdfRectToCss, splitBlocks, stackNotes } from "../../prooftex/web/geometry.js";
+
+test("屏幕坐标与 PDF 坐标互逆", () => {
+  const page = { left: 100, top: 50 };
+  const r = clientRectToPdf({ left: 100 + 126 * 1.4, top: 50 + 637 * 1.4, right: 100 + 470 * 1.4, bottom: 50 + 647 * 1.4 },
+    page, 1.4, [612, 792]);
+  assert.deepEqual(r, [126, 637, 470, 647]);
+  const css = pdfRectToCss(r, 1.4);
+  assert.ok(Math.abs(css.left - 176.4) < 1e-9 && Math.abs(css.height - 14) < 1e-9);
+});
+
+test("超出页面的部分被截断", () => {
+  assert.deepEqual(clientRectToPdf({ left: -10, top: -10, right: 9999, bottom: 9999 }, { left: 0, top: 0 }, 1, [612, 792]),
+    [0, 0, 612, 792]);
+});
+
+test("文本层小矩形按行合并", () => {
+  const rects = [[126, 637, 200, 647], [200, 636.5, 300, 647.2], [126, 650, 180, 660], [300, 637, 0.1 + 300, 647]];
+  assert.deepEqual(mergeLineRects(rects), [[126, 636.5, 300, 647.2], [126, 650, 180, 660]]);
+});
+
+test("框选过小时忽略", () => {
+  assert.equal(dragRect([10, 10], [12, 30]), null);
+  assert.deepEqual(dragRect([300, 340], [240, 240]), [240, 240, 300, 340]);
+});
+
+test("跨栏、带脚注的改动分块", () => {
+  const n = (rects) => splitBlocks(rects).map((b) => b.length);
+  assert.deepEqual(n([[72, 100, 300, 110], [72, 112, 300, 122]]), [2]); // 同一段的两行
+  assert.deepEqual(n([[72, 640, 300, 650], [311, 80, 539, 90], [311, 92, 539, 102]]), [2, 1]); // 左栏底到右栏顶
+  assert.deepEqual(n([[72, 100, 300, 110], [72, 650, 300, 660]]), [1, 1]); // 正文和脚注
+  assert.deepEqual(n([[72, 100, 200, 110], [250, 100, 300, 110], [72, 112, 300, 122]]), [3]); // 后来的一行把前面两块连起来
+});
+
+test("页边便签：不重叠，挤在一起时上下均摊", () => {
+  assert.deepEqual(stackNotes([10, 200], [50, 50]), [10, 200]); // 放得下就在原处
+  assert.deepEqual(stackNotes([100, 100, 100], [40, 40, 40]), [52, 100, 148]);
+  assert.deepEqual(stackNotes([100, 100, 100], [40, 40, 40], { pin: 0 }).map(Math.round), [100, 148, 196]); // 点开的那张对着原文
+  assert.deepEqual(stackNotes([0, 5], [40, 40]), [0, 48]); // 不超出页面顶
+  assert.deepEqual(stackNotes([300, 330], [40, 40], { limit: 340 }), [252, 300]); // 放得下时不超出页面底
+  assert.deepEqual(stackNotes([10, 20], [400, 40], { limit: 300 }), [0, 408]);
+  assert.deepEqual(stackNotes([], []), []);
+});

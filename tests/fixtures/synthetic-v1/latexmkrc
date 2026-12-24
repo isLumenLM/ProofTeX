@@ -1,0 +1,6 @@
+# XeLaTeX（兼容中文），启用 SyncTeX，显式禁用 shell escape
+$pdf_mode = 5;
+$xelatex = 'xelatex -synctex=1 -interaction=nonstopmode -file-line-error -no-shell-escape %O %S';
+$bibtex_use = 2;
+$out_dir = 'build';
+@default_files = ('main.tex');

@@ -1,0 +1,140 @@
+import http.client
+import json
+import os
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from unittest import mock
+
+from prooftex.server import make_server
+from prooftex.service import Project
+from tests.helpers import TempProject
+
+TARGET = "The improvement is consistent across all three synthetic datasets."
+
+
+class RestartTest(unittest.TestCase):
+    def test_restart_replaces_the_running_one(self):
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as home:
+            env = {**os.environ, "PROOFTEX_HOME": home, "PYTHONIOENCODING": "utf-8"}
+            def start():
+                p = subprocess.Popen([sys.executable, "-B", "-m", "prooftex", "serve", "--port", str(port), "--restart"], stdout=subprocess.PIPE, env=env, encoding="utf-8")
+                self.addCleanup(p.stdout.close)
+                self.addCleanup(p.wait)
+                self.addCleanup(p.kill)
+                return p, next(x for x in p.stdout if "http://" in x)
+            old, _ = start()
+            new, line = start()
+            self.assertIn(f":{port}/", line)
+            self.assertEqual(old.wait(10), 0)  # 正常退出，旧窗口随之关闭
+            self.assertIsNone(new.poll())
+
+
+class ServerTest(unittest.TestCase):
+    def setUp(self):
+        self.t = TempProject().__enter__()
+        self.t.fake_build(Project(self.t.root))
+        self.httpd, self.app = make_server(str(self.t.root), 0)
+        self.port = self.app.port
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+
+    def tearDown(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+        self.t.__exit__(None, None, None)
+
+    def req(self, method, path, body=None, token=True, host=None, origin=None):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        headers = {"Host": host or f"127.0.0.1:{self.port}"}
+        if token:
+            headers["X-ProofTeX-Token"] = self.app.token
+        if origin:
+            headers["Origin"] = origin
+        data = None
+        if body is not None:
+            data = json.dumps(body).encode()
+            headers["Content-Type"] = "application/json"
+        conn.request(method, path, body=data, headers=headers)
+        r = conn.getresponse()
+        payload = r.read()
+        conn.close()
+        return r, payload
+
+    def test_index_has_token_and_csp(self):
+        r, body = self.req("GET", "/", token=False)
+        self.assertEqual(r.status, 200)
+        self.assertIn(self.app.token.encode(), body)
+        csp = r.getheader("Content-Security-Policy")
+        self.assertIn("default-src 'none'", csp)
+        self.assertIn("connect-src 'self'", csp)
+
+    def test_index_has_ui_stamp(self):
+        """服务重启后页面靠它判断要不要刷新：界面文件不变就不变。"""
+        from prooftex.server import ui_stamp
+        self.assertRegex(ui_stamp(), r"^[0-9a-f]{16}$")
+        self.assertEqual(ui_stamp(), ui_stamp())
+
+    def test_api_requires_token(self):
+        r, _ = self.req("GET", "/api/state", token=False)
+        self.assertEqual(r.status, 401)
+        r, body = self.req("GET", "/api/state")
+        self.assertEqual(r.status, 200)
+        self.assertEqual(json.loads(body)["shown_build"]["page_sizes"][0], [612.0, 792.0])
+
+    def test_rejects_foreign_host_origin_and_preflight(self):
+        self.assertEqual(self.req("GET", "/api/state", host="evil.example:80")[0].status, 403)
+        r, _ = self.req("POST", "/api/build", {}, origin="https://evil.example")
+        self.assertEqual(r.status, 403)
+        self.assertEqual(self.req("OPTIONS", "/api/state", token=False)[0].status, 403)
+
+    def test_unexpected_error_still_answers(self):
+        with mock.patch("prooftex.translate.models", side_effect=RuntimeError("boom")), mock.patch("traceback.print_exc") as log:
+            r, body = self.req("POST", "/api/translate/models", {"via": "api"})
+        self.assertEqual((r.status, json.loads(body)["error"]["code"]), (500, "internal"))
+        log.assert_called_once()
+
+    def test_static_cannot_escape_web_dir(self):
+        for path in ("/static/../prooftex/server.py", "/static/%2e%2e/prooftex/server.py",
+                     "/static/index.html"):
+            self.assertEqual(self.req("GET", path, token=False)[0].status, 404, path)
+        r, _ = self.req("GET", "/static/vendor/pdfjs/pdf.min.mjs", token=False)
+        self.assertEqual((r.status, r.getheader("Content-Type")), (200, "text/javascript"))
+
+    def test_create_comment_and_author_actions(self):
+        r, body = self.req("POST", "/api/comments", {"page": 1, "rects": [[126, 637, 470, 647]],
+                                                     "text": TARGET, "body": "核对数据集"},
+                           origin=f"http://127.0.0.1:{self.port}")
+        data = json.loads(body)
+        self.assertEqual(r.status, 200, data)
+        self.assertEqual(data["comment"]["anchor"]["line_start"], 15)
+        self.assertEqual(len(data["comments"]), 1)
+        r, body = self.req("POST", "/api/comments/C001/reply", {"text": "补充"})
+        self.assertEqual(json.loads(body)["comments"][0]["version"], 2)  # 作者回复递增版本
+        r, body = self.req("POST", "/api/comments/C001/resolve", {})
+        self.assertEqual(json.loads(body)["comments"][0]["status"], "resolved")
+        r, body = self.req("POST", "/api/comments/C999/resolve", {})
+        self.assertEqual(r.status, 404)
+
+    def test_browse_folders(self):
+        from urllib.parse import quote
+        r, body = self.req("GET", "/api/projects/browse?path=" + quote(str(self.t.root.parent)))
+        d = json.loads(body)
+        self.assertEqual([x["name"] for x in d["dirs"] if x["tex"]], ["paper"])
+        self.assertEqual(self.req("GET", "/api/projects/browse?path=/nope/nope")[0].status, 404)
+        self.assertEqual(self.req("GET", "/api/projects/browse", token=False)[0].status, 401)
+
+    def test_pdf_served_from_snapshot(self):
+        state = json.loads(self.req("GET", "/api/state")[1])
+        r, body = self.req("GET", f"/api/pdf/{state['shown_build']['id']}")
+        self.assertEqual((r.status, r.getheader("Content-Type")), (200, "application/pdf"))
+        self.assertTrue(body.startswith(b"%PDF-"))
+
+
+if __name__ == "__main__":
+    unittest.main()

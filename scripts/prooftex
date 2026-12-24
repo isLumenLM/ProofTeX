@@ -1,0 +1,32 @@
+#!/bin/sh
+# ProofTeX command line for Linux, macOS and WSL. Call it with its full path from any folder.
+here=$(cd "$(dirname "$0")" && pwd)
+case "$here" in
+  /mnt/?/*) # WSL：批注保存在 Windows 一侧，经 cmd.exe 运行 Windows 上的 ProofTeX
+    export PROOFTEX_COMMAND="$here/prooftex" WSLENV="PROOFTEX_COMMAND:$WSLENV"
+    if [ "$1 $2" = "skill --install" ]; then # AI 在 WSL 里，说明也要装在 WSL 的主目录
+      dir=${3:-$HOME/.agents/skills/prooftex}
+      mkdir -p "$dir" && dir=$(cd "$dir" && pwd) && cd "$here" && cmd.exe /c "$(wslpath -w "$here/prooftex.cmd")" skill | tr -d '\r' > "$dir/SKILL.md" && echo "已写入 $dir/SKILL.md。重新打开 AI 后生效。" || exit 1
+      [ -n "$3" ] && exit
+      for d in "$HOME/.claude" "$HOME/.gemini/config"; do # 不读共享目录的 AI：放一个指向它的链接
+        [ -d "$d" ] || continue
+        l=$d/skills/prooftex; mkdir -p "$d/skills"
+        if [ -d "$l" ] && [ ! -L "$l" ]; then cp "$dir/SKILL.md" "$l/SKILL.md"; else ln -sfn "$dir" "$l"; fi && echo "已链接 $l"
+      done
+      exit
+    fi
+    prev= n=$#
+    while [ "$n" -gt 0 ]; do # 文件和目录参数换成 Windows 能认的路径
+      a=$1; shift; n=$((n - 1))
+      case "$prev" in --file | --project) case "$a" in - | [A-Za-z]:*) ;; *) a=$(wslpath -w "$a") ;; esac ;; esac
+      prev=$a; set -- "$@" "$a"
+    done
+    case "$PWD" in /mnt/?/*) ;; *) cd "$here" ;; esac # cmd.exe 不能在 WSL 自己的目录里运行
+    exec cmd.exe /c "$(wslpath -w "$here/prooftex.cmd")" "$@" ;;
+esac
+py=
+for p in "$PROOFTEX_PYTHON" python3 python3.14 python3.13 python3.12 python3.11 python3.10; do # macOS 自带的 python3 是 3.9，不够新
+  [ -n "$p" ] && "$p" -c 'import sys; sys.exit(sys.version_info < (3, 10))' 2>/dev/null && py=$p && break
+done
+[ -n "$py" ] || { echo "ProofTeX needs Python 3.10 or newer. If it is installed, set PROOFTEX_PYTHON to its full path." >&2; exit 1; }
+PROOFTEX_COMMAND="$here/prooftex" PYTHONPATH="$here/..${PYTHONPATH:+:$PYTHONPATH}" exec "$py" -B -m prooftex "$@"

@@ -1,0 +1,19 @@
+__pycache__/
+*.pyc
+*.egg-info/
+/build/
+/dist/
+.venv/
+
+# 示例稿件的编译结果
+prooftex/sample/build/
+prooftex/sample/*.log
+samples/
+
+# 测试和本机临时文件
+.tmp-*
+.serve.log
+ui-smoke.log
+ui-lab.log
+demo-paper/
+backup/

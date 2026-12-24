@@ -1,0 +1,5 @@
+# 按原样保存换行符：Windows 和 WSL 看到的是同一份文件，不做转换
+* -text
+*.pdf binary
+*.png binary
+*.ico binary

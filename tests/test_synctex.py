@@ -1,0 +1,157 @@
+"""SyncTeX 解析结果与 TeX Live 2026 官方 synctex 工具的实测值比对。"""
+import shutil
+import subprocess
+import tempfile
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+from prooftex.pdfinfo import page_sizes
+from prooftex.service import _block_places, find_objects
+from prooftex.synctex import SyncTeX, pieces
+from tests.helpers import FIXTURE
+
+
+class SyncTeXTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.st = SyncTeX.load(FIXTURE / "build" / "main.synctex.gz")
+        cls.st.map_inputs(FIXTURE, exclude_dirs=("build",))
+
+    def test_inputs_mapped_from_windows_paths(self):
+        self.assertEqual(sorted(set(self.st.rel.values())),
+                         ["main.tex", "sections/intro.tex", "sections/method.tex"])
+
+    def test_forward_baselines_match_official_tool(self):
+        for rel, line, base in [("sections/intro.tex", 8, 441.63),
+                                ("sections/method.tex", 12, 629.56),
+                                ("sections/method.tex", 15, 647.17)]:
+            hits = self.st.forward(rel, line)
+            self.assertEqual(hits[0]["page"], 1)
+            self.assertAlmostEqual(hits[0]["rects"][0][3], base, places=1)
+            self.assertAlmostEqual(hits[0]["rects"][0][0], 125.8, places=1)
+
+    def test_box_only_pages_are_dropped(self):
+        """列表跨页时另一页上只有整栏大小的盒子：有精确到行的页就不要它。"""
+        from unittest import mock
+        rel, line = "sections/intro.tex", 8
+        want = self.st.forward(rel, line)
+        tag, box = next((k[0], v[0][2]) for k, v in self.st._boxes.items() if self.st.rel.get(k[0]) == rel)
+        boxes = {**self.st._boxes, (tag, line): [*self.st._boxes.get((tag, line), []), (2, 0, box)]}
+        with mock.patch.object(self.st, "_boxes", boxes):
+            self.assertEqual(self.st.forward(rel, line), want)
+
+    def test_reverse(self):
+        cases = [(644, "sections/method.tex", 15), (627, "sections/method.tex", 12),
+                 (439, "sections/intro.tex", 8), (667, "sections/method.tex", 16)]
+        for y, rel, line in cases:
+            top = self.st.reverse(1, 200, y)[0]
+            self.assertEqual((top["file"], top["line"]), (rel, line), y)
+
+    def test_reverse_on_figure_hits_includegraphics(self):
+        top = self.st.reverse(2, 300, 290)[0]
+        self.assertEqual((top["file"], top["line"]), ("sections/method.tex", 35))
+
+    def test_generated_files_not_candidates(self):
+        for y in range(100, 780, 20):
+            for c in self.st.reverse(1, 300, y):
+                self.assertFalse(c["file"].startswith("build/"), c)
+
+    def test_page_sizes(self):
+        self.assertEqual(page_sizes(FIXTURE / "build" / "main.pdf"), [(612.0, 792.0), (612.0, 792.0)])
+
+
+class FormulaBoxTest(unittest.TestCase):
+    def test_pieces(self):
+        self.assertEqual(pieces([[171, 292, 202, 310], [288, 295, 301, 305]]), [[171, 292, 301, 310]])  # 公式和编号
+        self.assertEqual(pieces([[72, 600, 300, 612], [72, 620, 300, 632], [320, 72, 540, 84]]), [[72, 600, 300, 632], [320, 72, 540, 84]])  # 跨栏
+
+    @unittest.skipUnless(shutil.which("pdflatex"), "需要 TeX")
+    def test_page_break_next_to_formula(self):
+        """换页时正好读到公式：页眉、页脚和整页外框不能算进公式里。"""
+        eqs = ["\\begin{align}\na_{%d} &= b, \\\\\nd &= e, \\\\\ng &= h.\n\\end{align}", "\\begin{equation}\nx_{%d} = \\frac{a}{b}\n\\end{equation}", "\\[ y_{%d} = z \\]", "$$ u_{%d} = v $$", "\\[\nw_{%d} = 1\n\\]"]
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, True)
+
+        def boxes(job):
+            layout, shift = job
+            d = tmp / f"{layout}{shift}"
+            d.mkdir()
+            src = ["\\documentclass[%s]{article}\\usepackage{amsmath,fancyhdr}\\pagestyle{fancy}\\lhead{Head}\\rhead{\\thepage}\\cfoot{Synthetic footer}\\allowdisplaybreaks" % layout,
+                   "\\begin{document}", "\\noindent\\rule{1pt}{%dpt}\n" % shift]
+            for i in range(45):
+                src += ["Synthetic filler words number %d go here and continue for a few lines so that\nthe paragraph takes some room on the page before the display is shown" % i, eqs[i % 5] % i, "where the text continues after it.\n"]
+            text = "\n".join(src + ["\\end{document}"])
+            (d / "m.tex").write_text(text, encoding="utf-8")
+            subprocess.run(["pdflatex", "-synctex=1", "-interaction=batchmode", "m.tex"], cwd=d, stdout=subprocess.DEVNULL, timeout=60)
+            st = SyncTeX.load(d / "m.synctex.gz")
+            st.map_inputs(d)
+            return [(job, a, env, [b for h in st.forward("m.tex", a, z, block=True) for b in pieces(h["rects"])]) for _, env, a, z in find_objects(text)]
+
+        with ThreadPoolExecutor(4) as pool:
+            for got in pool.map(boxes, [("twocolumn", 0), ("twocolumn", 135), ("11pt", 0), ("11pt", 72)]):
+                self.assertEqual(len(got), 45)
+                for at in got:
+                    self.assertTrue(at[3], at)
+                    self.assertTrue(at[2] == "align" or len(at[3]) == 1, at)
+                    self.assertTrue(all(4 <= b[3] - b[1] <= 75 and b[1] > 60 for b in at[3]), at)
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+SHOT = "\\includegraphics[width=\\linewidth]{pic}"
+CELLS = "\\begin{tabular}{ll}\nT@A & 1.0 \\\\\nT@B & 2.0 \\\\\n\\end{tabular}"
+FLOATS = [  # @ 换成序号，^ 是标题
+    "\\begin{figure}[t]\n" + SHOT + "\n^\n\\end{figure}",
+    "\\begin{table}[htbp]\n^\n\\resizebox{0.5\\linewidth}{!}{%\n" + CELLS + "}\n\\end{table}",
+    "\\begin{table*}[t]\n^\n" + CELLS + "\n\\end{table*}",
+    "\\begin{figure*}[t]\n\\begin{minipage}{0.4\\linewidth}\n" + SHOT + "\n\\end{minipage}\\hfill\n\\begin{minipage}{0.4\\linewidth}\n" + SHOT + "\n\\end{minipage}\n^\n\\end{figure*}",
+]
+
+
+class FloatBoxTest(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("pdflatex") and shutil.which("lualatex"), "需要 TeX")
+    def test_boxes(self):
+        """图和表的外框：缩小过的图不会伸出页面，框之间不重叠，各引擎一致。"""
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, True)
+
+        def run(d, engine, name, text):
+            (d / f"{name}.tex").write_text(text, encoding="utf-8")
+            subprocess.run([engine, "-synctex=1", "-interaction=batchmode", f"{name}.tex"], cwd=d, stdout=subprocess.DEVNULL, timeout=120)
+
+        def boxes(job):
+            engine, layout, shift = job
+            d = tmp / f"{engine}{layout}{shift}"
+            d.mkdir()
+            run(d, "pdflatex", "pic", "\\documentclass{article}\\usepackage[paperwidth=900pt,paperheight=500pt,margin=5pt]{geometry}\\pagestyle{empty}\\begin{document}x\\vfill y\\end{document}")
+            src = ["\\documentclass[%s]{article}\\usepackage{graphicx,fancyhdr}\\pagestyle{fancy}\\lhead{Head}" % layout, "\\begin{document}", "\\noindent\\rule{1pt}{%dpt}\n" % shift]
+            for i in range(12):
+                src += ["Synthetic filler words go on for some lines so that the page fills up slowly and " * 6 + "end.\n",
+                        FLOATS[i % 4].replace("^", "\\caption{Synthetic @}").replace("@", str(i)) + "\n"]
+            text = "\n".join(src + ["\\end{document}"])
+            run(d, engine, "m", text)
+            st = SyncTeX.load(d / "m.synctex.gz")
+            st.map_inputs(d)
+            return job, [(env, a, _block_places(st, "m.tex", a, z, env)) for kind, env, a, z in find_objects(text)]
+
+        jobs = [(e, layout, shift) for e in ("pdflatex", "lualatex") for layout, shift in (("twocolumn", 0), ("11pt", 40))]
+        with ThreadPoolExecutor(4) as pool:
+            got = dict(pool.map(boxes, jobs))
+        for job, found in got.items():
+            self.assertEqual(len(found), 12)
+            seen = []
+            for env, line, hits in found:
+                at = (job, env, line, hits)
+                self.assertEqual([len(h["rects"]) for h in hits], [1], at)
+                x0, y0, x1, y1 = hits[0]["rects"][0]
+                self.assertTrue(100 < y0 < y1 < 720 and y1 - y0 < 330, at)
+                for page, q in seen:
+                    self.assertFalse(page == hits[0]["page"] and min(x1, q[2]) - max(x0, q[0]) > 1 and min(y1, q[3]) - max(y0, q[1]) > 1, (at, q))
+                seen.append((hits[0]["page"], (x0, y0, x1, y1)))
+        for a, b in ((jobs[0], jobs[2]), (jobs[1], jobs[3])):
+            for (_, line, p), (_, _, q) in zip(got[a], got[b]):
+                self.assertEqual(p[0]["page"], q[0]["page"], line)
+                self.assertTrue(all(abs(x - y) < 3 for x, y in zip(p[0]["rects"][0], q[0]["rects"][0])), (line, p, q))
