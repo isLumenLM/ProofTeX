@@ -25,7 +25,7 @@ class _Env(unittest.TestCase):
     def setUp(self):
         self._env = {k: os.environ.get(k) for k in [*GIT_ENV, "PROOFTEX_HOME"]}
         os.environ.update(GIT_ENV)
-        self.tmp = Path(tempfile.mkdtemp())
+        self.tmp = Path(tempfile.mkdtemp()).resolve()
         os.environ["PROOFTEX_HOME"] = str(self.tmp / "home")
 
     def tearDown(self):

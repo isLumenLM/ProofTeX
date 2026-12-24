@@ -13,7 +13,7 @@ FIXTURE = Path(__file__).parent / "fixtures" / "synthetic-v1"
 
 class TempProject:
     def __enter__(self):
-        self.tmp = Path(tempfile.mkdtemp(prefix="prooftex-test-"))
+        self.tmp = Path(tempfile.mkdtemp(prefix="prooftex-test-")).resolve()  # 有的系统给的是短路径或链接
         self.root = self.tmp / "paper"
         shutil.copytree(FIXTURE, self.root)
         self.home = self.tmp / "home"

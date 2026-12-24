@@ -71,7 +71,7 @@ class LineMapTest(unittest.TestCase):
 @unittest.skipUnless(shutil.which("latexmk") and shutil.which("latexdiff"), "需要 TeX")
 class RealMarkupTest(unittest.TestCase):
     def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp(prefix="prooftex-rev-"))
+        self.tmp = Path(tempfile.mkdtemp(prefix="prooftex-rev-")).resolve()
         self.addCleanup(shutil.rmtree, self.tmp, True)
 
     def paper(self, head: str, body: str, engine: str):

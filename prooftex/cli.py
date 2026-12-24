@@ -409,8 +409,10 @@ def main(argv: list[str] | None = None) -> int:
             out, code = {"ok": False, "error": {"code": e.code, "message": e.message, **e.details}}, 2
         sys.stdout.write(json.dumps(out, ensure_ascii=False, indent=2) + "\n")
         return code
+    pr = None
     try:
-        result = args.fn(Project(_find_project(args.project)), args)
+        pr = Project(_find_project(args.project))
+        result = args.fn(pr, args)
         if isinstance(result, str):  # 给 AI 直接阅读的纯文本
             sys.stdout.write(result + "\n")
             return 0
@@ -419,5 +421,8 @@ def main(argv: list[str] | None = None) -> int:
         out, code = {"ok": False, "error": {"code": e.code, "message": e.message, **e.details}}, 2
         if e.code in ("comment_not_found", "not_found") and "批注" in e.message:
             out["error"]["next"] = f"运行 {_command()} comments 查看现有批注的编号"
+    finally:
+        if pr:
+            pr.conn.close()
     sys.stdout.write(json.dumps(out, ensure_ascii=False, indent=2) + "\n")
     return code

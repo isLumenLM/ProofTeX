@@ -21,7 +21,7 @@ DOC = "\\documentclass{article}\n\\begin{document}\nHello.\n\\end{document}\n"
 
 class Tmp:
     def __enter__(self):
-        self.dir = Path(tempfile.mkdtemp(prefix="prooftex-imp-"))
+        self.dir = Path(tempfile.mkdtemp(prefix="prooftex-imp-")).resolve()
         self._env = mock.patch.dict(os.environ, {"PROOFTEX_HOME": str(self.dir / "home")})
         self._env.start()
         return self

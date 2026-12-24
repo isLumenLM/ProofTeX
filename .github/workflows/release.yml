@@ -13,10 +13,10 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: The tag must match prooftex.__version__
         run: test "$GITHUB_REF_NAME" = "v$(python3 -c 'import prooftex; print(prooftex.__version__)')"
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: dist
           path: dist

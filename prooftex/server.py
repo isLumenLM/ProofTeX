@@ -17,6 +17,7 @@ import re
 import secrets
 import shutil
 import signal
+import socketserver
 import subprocess
 import sys
 import tempfile
@@ -526,6 +527,10 @@ class _Server(ThreadingHTTPServer):
     daemon_threads = True
     # Windows 上允许地址复用会让两个服务同时占用同一端口，请求随机落到其中一个
     allow_reuse_address = sys.platform != "win32"
+
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)  # 跳过 HTTPServer 的反查域名：用不到，在有的 macOS 上要卡好几秒
+        self.server_name, self.server_port = self.server_address[:2]
 
 
 def make_server(project_path: str | None, port: int = 0) -> tuple[ThreadingHTTPServer, App]:
