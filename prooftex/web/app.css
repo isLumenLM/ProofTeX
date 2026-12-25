@@ -102,6 +102,37 @@ blockquote { margin: 0; color: var(--muted); font: 14px/1.5 var(--serif); }
 body.no-project .needs-project, body.no-project #ver-box { display: none; }
 
 .menu { position: fixed; top: 50px; right: 10px; z-index: 40; width: 264px; padding: 6px; background: var(--panel); border-radius: 11px; box-shadow: var(--shadow); }
+#paper-menu { left: 10px; right: auto; width: min(460px, calc(100vw - 16px)); max-height: min(560px, calc(100vh - 70px)); padding: 0; display: flex; flex-direction: column; overflow: hidden; }
+#pm-find { margin: 10px 10px 4px; flex: none; }
+#pm-list { list-style: none; margin: 0; padding: 6px; overflow: auto; }
+#pm-list button { width: 100%; height: auto; min-height: 44px; gap: 14px; padding: 7px 10px; background: transparent; text-align: left; justify-content: space-between; }
+#pm-list button:hover:not(:disabled), #pm-list button:focus-visible { background: var(--soft); }
+#pm-list button:focus-visible { outline-offset: -2px; }
+#pm-list button[aria-current="true"] { background: var(--ink-soft); }
+.pm-name { min-width: 0; line-height: 1.45; }
+.pm-name > * { display: block; overflow: hidden; text-overflow: ellipsis; }
+.pm-name strong { font-size: 14px; }
+.pm-facts { flex: none; display: flex; flex-direction: column; align-items: flex-end; font-size: 12.5px; line-height: 1.45; color: var(--muted); }
+.yours { color: var(--ink); font-weight: 600; }
+.soon { color: var(--del); font-weight: 600; }
+#pm-none { padding: 4px 16px 14px; }
+.pm-foot { display: flex; gap: 4px; padding: 6px; border-top: 1px solid var(--line-soft); flex: none; }
+.pm-foot button { padding: 0 10px; }
+#papers-dialog { width: min(1120px, calc(100vw - 24px)); }
+#papers-table { width: 100%; margin-top: 12px; border-collapse: collapse; font-size: 13.5px; line-height: 1.5; }
+#papers-table th { padding: 6px 12px 8px 0; color: var(--muted); font-weight: 400; font-size: 12.5px; text-align: left; white-space: nowrap; }
+#papers-table tbody td { padding: 11px 12px 11px 0; border-top: 1px solid var(--line-soft); vertical-align: top; white-space: nowrap; }
+#papers-table tbody td:first-child { width: 40%; white-space: normal; }
+#papers-table tbody td:last-child { padding: 6px 0; width: 32px; }
+#papers-table td > span, #papers-table td > div { display: block; }
+.pp-go { display: block; max-width: 100%; height: auto; padding: 0; background: none; text-align: left; white-space: normal; overflow-wrap: anywhere; font-size: 14.5px; font-weight: 600; }
+.pp-go:hover:not(:disabled) { background: none; color: var(--ink); text-decoration: underline; text-underline-offset: 3px; }
+.pp-title { overflow-wrap: anywhere; }
+.pp-bar { width: 96px; height: 4px; margin: 5px 0 3px; border-radius: 2px; background: var(--soft-hover); overflow: hidden; }
+.pp-bar i { display: block; height: 100%; background: var(--ins); }
+.pp-date { height: auto; padding: 0; background: none; font-size: 13.5px; }
+.pp-date:hover:not(:disabled) { background: none; text-decoration: underline; text-underline-offset: 3px; }
+#papers-table input[type=date] { width: 142px; height: 30px; padding: 0 8px; border: 1px solid var(--line); border-radius: 7px; background: var(--panel); font-size: 13px; }
 #ver-menu { width: min(430px, calc(100vw - 16px)); max-height: min(560px, calc(100vh - 70px)); padding: 0; display: flex; flex-direction: column; overflow: hidden; }
 #ver-menu > p { margin: 0; padding: 12px 16px 10px; border-bottom: 1px solid var(--line-soft); }
 #ver-list { list-style: none; margin: 0; padding: 6px; overflow: auto; }
@@ -556,6 +587,7 @@ button.primary.danger:hover:not(:disabled) { background: #96202a; }
 .w-buttons button:not(.primary) { background: var(--panel); box-shadow: var(--shadow-s); }
 .w-buttons button:not(.primary):hover { background: var(--panel-2); }
 #w-recent { margin-top: 32px; }
+#w-all { margin-top: 8px; font-size: 13px; }
 #w-recent h2 { margin-bottom: 4px; font-size: 14px; }
 .w-proof { position: relative; align-self: stretch; min-height: 480px; overflow: hidden; --note: 230px; }
 .w-sheet { position: absolute; left: 0; top: 12%; width: calc(100% - var(--note) - 64px); max-width: 600px; height: 100%; padding: 72px 60px; background: #fff; color: #16202a; box-shadow: 0 2px 4px rgba(20, 40, 50, .2), 0 18px 50px rgba(20, 40, 50, .18); font: 20px/1.75 Cambria, Georgia, serif; }
@@ -593,5 +625,13 @@ button.primary.danger:hover:not(:disabled) { background: #96202a; }
   #toolbar { height: auto; min-height: 52px; flex-wrap: wrap; padding-block: 8px; }
   #toolbar > .grow { display: none; }
   #find-text { width: 130px; }
+  /* 总览改为一份一块，各项自带名称 */
+  #papers-table thead { display: none; }
+  #papers-table tr { position: relative; display: block; padding: 12px 40px 12px 0; border-top: 1px solid var(--line-soft); }
+  #papers-table tbody td { display: block; width: auto; padding: 2px 0; border: 0; white-space: normal; }
+  #papers-table tbody td:empty { display: none; }
+  #papers-table td[data-name]::before { content: attr(data-name) "："; color: var(--muted); }
+  #papers-table td[data-name] > * { display: inline-block; margin-right: 10px; vertical-align: middle; }
+  #papers-table tbody td:last-child { position: absolute; top: 8px; right: 0; }
 }
 @media (prefers-reduced-motion: reduce) { *, ::before, ::after { animation-duration: 0s !important; animation-delay: 0s !important; transition: none !important; } .spinner, #ai-title::before { opacity: .7; } }

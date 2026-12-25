@@ -11,11 +11,14 @@ async function renew() {
     return true;
   } catch { return false; }
 }
+/** 页面上是哪份稿件：写入时一并发出，另一个窗口切换了稿件时服务会拒绝。 */
+let paper = null;
+export const setPaper = (root) => { paper = root; };
 export const $ = (id) => document.getElementById(id);
 export const px = (o) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, `${v}px`]));
 
 export async function api(path, body) {
-  const opts = { headers: { "X-ProofTeX-Token": TOKEN } };
+  const opts = { headers: { "X-ProofTeX-Token": TOKEN, ...(paper && body !== undefined ? { "X-ProofTeX-Paper": encodeURIComponent(paper) } : {}) } };
   if (body !== undefined) {
     opts.method = "POST";
     opts.headers["Content-Type"] = "application/json";

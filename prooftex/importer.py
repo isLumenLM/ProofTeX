@@ -282,19 +282,34 @@ def _recent_file() -> Path:
     return app_home() / "recent.json"
 
 
-def recent() -> list[dict]:
+def remembered() -> list[dict]:
+    """打开过的全部稿件，新的在前；包括文件夹暂时找不到的（移动硬盘没接上、网络盘断开）。"""
     try:
         items = json.loads(_recent_file().read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return []
-    return [i for i in items if isinstance(i, dict) and Path(i.get("path", "")).is_dir()]
+    return [i for i in items if isinstance(i, dict) and i.get("path")] if isinstance(items, list) else []
+
+
+def recent() -> list[dict]:
+    return [i for i in remembered() if Path(i["path"]).is_dir()]
+
+
+def _others(root: str | Path) -> list[dict]:
+    return [i for i in remembered() if os.path.normcase(i["path"]) != os.path.normcase(str(root))]
 
 
 def remember(root: Path) -> None:
-    items = [i for i in recent() if os.path.normcase(i["path"]) != os.path.normcase(str(root))]
-    items.insert(0, {"path": str(root), "name": root.name, "opened_at": int(time.time())})
+    _save_recent([{"path": str(root), "name": root.name, "opened_at": int(time.time())}, *_others(root)])
+
+
+def forget(root: str | Path) -> None:
+    _save_recent(_others(root))
+
+
+def _save_recent(items: list[dict]) -> None:
     f = _recent_file()
     f.parent.mkdir(parents=True, exist_ok=True)
     tmp = f.with_suffix(".tmp")
-    tmp.write_text(json.dumps(items[:20], ensure_ascii=False, indent=1), encoding="utf-8")
+    tmp.write_text(json.dumps(items[:200], ensure_ascii=False, indent=1), encoding="utf-8")
     os.replace(tmp, f)

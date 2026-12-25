@@ -11,7 +11,7 @@ import { changesFor, handledIds } from "/static/link.js";
 import * as find from "/static/find.js";
 import * as fulltext from "/static/fulltext.js";
 import { allMatches, restOnPage, squash } from "/static/text.js";
-import { $, TOKEN, api, ask, el, fail, fmtSeconds, fmtTime, hideToast, icon, px, request, store, toast, undoing } from "/static/util.js";
+import { $, TOKEN, api, ask, el, fail, fmtSeconds, fmtTime, hideToast, icon, px, request, setPaper, store, toast, undoing } from "/static/util.js";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = "/static/vendor/pdfjs/pdf.worker.min.mjs";
 
@@ -177,7 +177,7 @@ async function apply(data, gen) {
   const before = ui.state?.comments;
   ui.state = data;
   if (opened) firstSide();
-  noticeReplies(before);
+  noticeReplies(opened ? null : before); // 换了稿件时编号会重复，不能拿来比
   autoBuild(data);
   renderToolbar();
   renderAi();
@@ -206,7 +206,7 @@ async function syncView() {
   $("welcome").hidden = true;
   document.querySelector("main").hidden = false;
   if (!b) {
-    if (ui.building) showEmpty("正在编译", "第一次编译通常要多等一会儿。", null, true);
+    if (ui.building || (last?.status === "running" && Date.now() / 1000 - last.started_at < 600)) showEmpty("正在编译", "第一次编译通常要多等一会儿。", null, true);
     else if (last?.status === "failed") showEmpty("还没有可以显示的 PDF", "先解决上面的编译问题，或到“稿件设置”确认主文件和编译引擎。", ["打开稿件设置", () => openSettings()]);
     else showEmpty("还没有编译过", "编译后，论文会显示在这里。", ["编译", () => build()]);
     return;
@@ -557,12 +557,13 @@ async function layoutPages(dy = 0, next = null) {
     const row = el("div", { class: "page-row" }, left, div, margin);
     infos.push({ num: n, el: div, overlay, margin, left, row, scale, vp, size: [vp.width / scale, vp.height / scale], page, painted: null, rendered: false, textReady: false });
   }
-  const from = viewPos()?.num || 1; // 先画好即将看到的页面再换上，避免闪白；文字层也先备好，换上后马上就能选字
+  const from = (viewPos() || ui.resume)?.num || 1; // 先画好即将看到的页面再换上，避免闪白；文字层也先备好，换上后马上就能选字
   await Promise.all(infos.filter((p) => p.num >= from && p.num <= from + 1).map((p) => renderPage(p).catch(() => { p.rendered = false; })));
   if (seq !== ui.layoutSeq || (next ? next.stop() : doc !== ui.doc)) return false; // 期间又重新排布
   if (next && ui.docKey && hold()) return "held";
   next?.enter();
-  const at = viewPos(dy);
+  const at = viewPos(dy) || ui.resume;
+  ui.resume = null;
   ui.observer?.disconnect();
   ui.observer = new IntersectionObserver(onPageVisible, { root: $("viewer"), rootMargin: "800px 0px" });
   ui.pages = infos;
@@ -2675,6 +2676,9 @@ async function gitInit() {
 
 // ---------- 稿件：打开、导入、设置 ----------
 function resetForProject(project) {
+  if (ui.building) buildDone(); // 原来那份还在后台编译，编完存在它自己那里
+  setPaper(project?.root || null);
+  ui.resume = project ? store.get(`at:${project.root}`) : null; // 上次读到哪里
   Object.assign(ui, { projectRoot: project?.root || null, cmp: null, base: null, docKey: null, pagesKey: null, view: null, viewPos: null, rev: null, loaded: null, active: null, only: { kind: null, section: null }, editing: null, responding: null, placing: null, reviewOnly: false, commenting: null, deferred: false, autoTries: 0, autoBuilt: null,
     kept: new Set(project ? store.get(`kept:${project.root}`, []) : []) });
   ui.drafts.clear();
@@ -2694,7 +2698,7 @@ function resetForProject(project) {
   ui.versions = null;
   toggleVersions(false);
   $("project-name").textContent = project ? project.name : "ProofTeX";
-  $("btn-project").title = project ? `${project.root}\n点击可打开其他稿件` : "打开或导入稿件";
+  $("btn-project").title = project ? `${project.root}\n点击切换稿件（P）` : "打开或导入稿件";
   setTitle();
 }
 
@@ -2716,6 +2720,7 @@ async function showWelcome() {
   $("w-tools").hidden = !$("w-tools").textContent;
   $("w-recent").hidden = !recent.length;
   $("w-recent").querySelector("ol").replaceChildren(...recentItems(recent.slice(0, 5)));
+  $("w-all").hidden = recent.length < 2;
 }
 
 function projectError(e) {
@@ -2734,8 +2739,6 @@ async function openProjectDialog(target = null) {
   $("tools-missing").textContent = missingTools(tools);
   $("tools-missing").hidden = !$("tools-missing").textContent;
   $("sample-section").hidden = !sample || !!recent.length;
-  $("recent-list").replaceChildren(...recentItems(recent.filter((r) => r.path !== root)));
-  $("recent-section").hidden = !$("recent-list").children.length;
   await browse(root ? root.replace(/[\\/][^\\/]+$/, (m) => (/^[A-Za-z]:$/.test(root.slice(0, -m.length)) ? "\\" : "")) : "").catch(() => browse(""));
   if (target) $(target).scrollIntoView({ block: "center" });
 }
@@ -2755,13 +2758,191 @@ async function browse(path) {
   $("browse-note").textContent = d.has_tex ? "当前文件夹里有 .tex 文件，可以直接打开。" : "黄色文件夹里有 .tex 文件。主文件和编译引擎会自动识别。";
 }
 
+// ---------- 稿件：切换和总览 ----------
+const unsaved = () => writing() || !!$("general-body").value.trim() || [...ui.drafts.values()].some((v) => v.trim());
+
+/** 换到别的稿件之前：记下读到哪里；有没写完的内容先问一声。 */
+async function leave() {
+  if (unsaved() && !(await ask("放弃没写完的内容？", "这份稿件里有还没保存的批注、回复或源码，切换后就没有了。", "放弃并切换", true))) return false;
+  savePos();
+  return true;
+}
+
+function savePos() {
+  const at = ui.projectRoot && ui.pages.length ? viewPos() : null;
+  if (at) store.set(`at:${ui.projectRoot}`, at);
+}
+
+/** 同名的文件夹（常见的 paper、latex）带上上一级的名字。 */
+function named(papers) {
+  const n = new Map();
+  for (const p of papers) n.set(p.name, (n.get(p.name) || 0) + 1);
+  return papers.map((p) => ({ ...p, label: n.get(p.name) > 1 && p.folder ? `${p.folder} / ${p.name}` : p.name }));
+}
+
+async function getPapers(full) {
+  const { papers } = await api(`/api/papers${full ? "?full=1" : ""}`);
+  return named(papers);
+}
+
+function daysLeft(date) {
+  const [y, m, d] = date.split("-").map(Number), now = new Date();
+  return Math.round((Date.UTC(y, m - 1, d) - Date.UTC(now.getFullYear(), now.getMonth(), now.getDate())) / 864e5);
+}
+const dueText = (n) => (n > 0 ? `还有 ${n} 天` : n === 0 ? "今天截止" : `已过 ${-n} 天`);
+const isSoon = (n) => n >= 0 && n <= 7;
+
+/** 等作者处理的事，短句。 */
+const yours = (p) => [p.review && `${p.review} 条等你确认`, p.answered && `${p.answered} 条 AI 已回复`, p.failed && "编译失败"].filter(Boolean);
+
+function togglePapers(on = $("paper-menu").hidden) {
+  $("paper-menu").hidden = !on;
+  $("btn-project").setAttribute("aria-expanded", String(on));
+  if (!on) return;
+  toggleMenu(false);
+  toggleVersions(false);
+  $("pm-find").value = "";
+  if (ui.papers) renderPaperMenu(true); // 先显示上次的，马上换成新的
+  const seq = ui.papersSeq = (ui.papersSeq || 0) + 1;
+  getPapers(false).then((papers) => {
+    if (seq !== ui.papersSeq) return;
+    const first = !ui.papers;
+    ui.papers = papers;
+    if (!$("paper-menu").hidden) renderPaperMenu(first);
+  }).catch((e) => { togglePapers(false); fail(e); });
+}
+
+/** focus：把焦点放到上一份打开的稿件上，按 Enter 就能来回切换。 */
+function renderPaperMenu(focus = false) {
+  const list = $("pm-list"), all = ui.papers.filter((p) => !p.missing), at = list.contains(document.activeElement) ? document.activeElement.dataset.path : null;
+  const q = $("pm-find").value.trim().toLowerCase();
+  const shown = all.filter((p) => !q || `${p.label} ${p.title}`.toLowerCase().includes(q));
+  $("pm-find").hidden = all.length < 8;
+  list.replaceChildren(...shown.map((p) => {
+    const here = p.path === ui.projectRoot, n = p.deadline ? daysLeft(p.deadline) : null;
+    const facts = [...yours(p).map((text) => el("span", { class: "yours", text })), p.ai ? el("span", { text: `${p.ai} 正在修改` }) : p.todo ? el("span", { text: `${p.todo} 条等 AI 处理` }) : null,
+      n !== null && n >= 0 && n <= 30 ? el("span", { class: isSoon(n) ? "soon" : "", text: dueText(n) }) : null];
+    return el("li", {}, el("button", { type: "button", "aria-current": here ? "true" : null, "data-path": p.path, title: p.path, onclick: () => { togglePapers(false); if (p.path !== ui.projectRoot) openFolder(p.path); } },
+      el("span", { class: "pm-name" }, el("strong", { text: p.label }), p.title ? el("span", { class: "where", text: p.title }) : null), el("span", { class: "pm-facts" }, ...facts)));
+  }));
+  $("pm-none").hidden = shown.length > 0;
+  $("pm-none").textContent = q ? "没有名称或标题相符的稿件。" : "还没有打开过稿件。";
+  const buttons = [...list.querySelectorAll("button")];
+  if (at) buttons.find((b) => b.dataset.path === at)?.focus({ focusVisible: false });
+  else if (focus) (buttons.find((b) => !b.hasAttribute("aria-current")) || buttons[0] || $("pm-open")).focus();
+}
+
+function paperKeys(ev) {
+  if (ev.key !== "Escape" && !ev.ctrlKey && !ev.metaKey) ev.stopPropagation(); // 论文页面的单键快捷键（撤回等）此时不起作用
+  if (ev.isComposing) return;
+  if (ev.key.toLowerCase() === "p" && $("pm-find").hidden) { togglePapers(false); $("btn-project").focus({ focusVisible: false }); return; }
+  const all = [...$("pm-list").querySelectorAll("button")], i = all.indexOf(document.activeElement), step = { ArrowDown: 1, ArrowUp: -1 }[ev.key];
+  if (step) {
+    ev.preventDefault();
+    if (i + step < 0 && !$("pm-find").hidden) $("pm-find").focus();
+    else all[Math.min(all.length - 1, Math.max(0, i + step))]?.focus();
+  } else if (ev.key === "Enter" && ev.target === $("pm-find")) { ev.preventDefault(); all[0]?.click(); } else if (ev.key.length === 1 && i >= 0 && ev.key !== " " && !ev.ctrlKey && !ev.metaKey && !ev.altKey && !$("pm-find").hidden) $("pm-find").focus(); // 直接打字就开始查找
+}
+
+let papersTimer = null;
+async function openPapers() {
+  togglePapers(false);
+  $("papers-error").textContent = "";
+  if (!$("papers-dialog").open) $("papers-dialog").showModal();
+  if (!$("papers-table").tBodies[0].children.length) $("papers-sum").textContent = "正在读取";
+  await loadPapers();
+  clearInterval(papersTimer);
+  papersTimer = setInterval(() => { // 开着的时候跟着更新
+    if (!$("papers-dialog").open) clearInterval(papersTimer);
+    else if (!document.hidden && !$("papers-table").querySelector("input") && !$("ask").open) loadPapers().catch(() => {});
+  }, 8000);
+}
+
+async function loadPapers() {
+  const seq = ui.papersSeq = (ui.papersSeq || 0) + 1, papers = await getPapers(true);
+  if (seq !== ui.papersSeq) return;
+  ui.papers = papers;
+  renderPapers();
+}
+
+function renderPapers() {
+  // 快到期的在前，其余按最近打开；已经过了的截止日期不再提前
+  const due = (p) => (p.deadline && !p.missing && daysLeft(p.deadline) >= 0 ? daysLeft(p.deadline) : Infinity);
+  const rows = ui.papers.map((p, i) => [p, i]).sort(([a, i], [b, k]) => (due(a) === due(b) ? i - k : due(a) - due(b))).map(([p]) => p);
+  const wait = rows.filter((p) => yours(p).length).length, body = $("papers-table").tBodies[0];
+  const at = body.contains(document.activeElement) ? document.activeElement.dataset.key : null;
+  $("papers-sum").textContent = rows.length ? `${rows.length} 份稿件，${wait ? `${wait} 份有内容等你处理` : "没有等你处理的内容"}。` : "还没有打开过稿件。";
+  $("papers-table").hidden = !rows.length;
+  body.replaceChildren(...rows.map(paperRow));
+  if (at) [...body.querySelectorAll("[data-key]")].find((b) => b.dataset.key === at)?.focus({ focusVisible: false });
+}
+
+function paperRow(p) {
+  const here = p.path === ui.projectRoot, g = p.progress, broken = p.missing ? "找不到这个文件夹。移动或改名后请重新打开；在移动硬盘上时，接上就会恢复。" : p.error;
+  const td = (name, ...x) => el("td", { "data-name": x.some(Boolean) ? name : null }, ...x);
+  const drop = here ? null : el("button", { type: "button", class: "quiet icon", "data-key": `x:${p.path}`, "aria-label": `从列表移除 ${p.label}`, title: "从列表移除，不删除稿件", onclick: () => forgetPaper(p).catch(papersError) }, icon("close"));
+  const name = el("td", {}, el("button", { type: "button", class: "pp-go", "data-key": `go:${p.path}`, title: p.path, disabled: p.missing, text: p.label, onclick: () => { $("papers-dialog").close(); if (p.path !== ui.projectRoot) openFolder(p.path); } }),
+    p.title ? el("span", { class: "pp-title", text: p.title }) : null, here ? el("span", { class: "where", text: "正在看" }) : null, broken ? el("span", { class: "where", text: broken }) : null);
+  if (broken) return el("tr", {}, name, el("td", { colspan: 5 }), el("td", {}, drop));
+  const bar = g?.total ? el("div", { class: "pp-bar", "aria-hidden": "true" }, el("i", { style: `width:${(100 * g.final) / g.total}%` })) : null;
+  return el("tr", {}, name,
+    g ? td("定稿", el("span", { text: g.total ? `${g.final} / ${g.total} 节` : "没有分节" }), bar, el("span", { class: "where", text: `${g.words.toLocaleString()} ${g.unit}${g.gaps ? `，${g.gaps} 处待补` : ""}` })) : td("定稿", el("span", { class: "where", text: "还没有编译成功过" })),
+    td("等你处理", ...yours(p).map((text) => el("span", { class: "yours", text }))),
+    td("等 AI 处理", p.todo ? el("span", { text: `${p.todo} 条批注` }) : null, p.ai ? el("span", { class: "where", text: `${p.ai} 正在修改` }) : null),
+    td("截止", dueButton(p)),
+    td("最近改动", p.touched_at ? el("span", { text: fmtTime(p.touched_at) }) : null),
+    el("td", {}, drop));
+}
+
+function dueButton(p) {
+  const n = p.deadline ? daysLeft(p.deadline) : null, [y, m, d] = (p.deadline || "").split("-").map(Number);
+  const btn = el("button", { type: "button", class: `pp-date${n === null ? " where" : isSoon(n) ? " soon" : ""}`, "data-key": `due:${p.path}`, title: n === null ? "设置截止日期" : `${p.deadline}，点击修改`,
+    text: n === null ? "设置" : `${y === new Date().getFullYear() ? "" : `${y}年`}${m}月${d}日，${dueText(n)}`, onclick: () => {
+      const input = el("input", { type: "date", value: p.deadline, "aria-label": `${p.label} 的截止日期` });
+      let done = false;
+      const end = (save) => {
+        if (done) return;
+        done = true;
+        const date = input.validity.badInput ? p.deadline : input.value; // 只填了一半：当作没改
+        input.replaceWith(btn);
+        if (save && (date || null) !== (p.deadline || null)) setDue(p, date).catch(papersError);
+      };
+      input.addEventListener("blur", () => end(true));
+      input.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter") { ev.preventDefault(); end(true); }
+        if (ev.key === "Escape") { ev.preventDefault(); ev.stopPropagation(); end(false); btn.focus(); }
+      });
+      btn.replaceWith(input);
+      input.focus();
+      try { input.showPicker(); } catch { /* 不支持时直接输入 */ }
+    } });
+  return btn;
+}
+
+const papersError = (e) => { $("papers-error").textContent = e.message; };
+
+async function setDue(p, date) {
+  $("papers-error").textContent = "";
+  await api("/api/papers/deadline", { path: p.path, date: date || "" });
+  await loadPapers();
+}
+
+async function forgetPaper(p) {
+  if (!(await ask(`从列表移除“${p.label}”？`, "稿件文件夹和里面的批注都不会删除，重新打开这个文件夹就会回来。", "移除"))) return;
+  $("papers-error").textContent = "";
+  await api("/api/papers/forget", { path: p.path });
+  await loadPapers();
+}
+
 async function openFolder(path) {
   projectError(null);
   if (!path.trim()) { projectError(new Error("请先填写或选择稿件文件夹")); return; }
+  if (!(await leave())) return;
   try { await afterOpen(await api("/api/projects/open", { path })); } catch (e) { projectError(e); }
 }
 
 async function openSample() {
+  if (!(await leave())) return;
   try { await afterOpen(await api("/api/projects/sample", {})); } catch (e) { projectError(e); }
 }
 
@@ -2777,6 +2958,7 @@ async function importZip() {
   projectError(null);
   const file = $("zip-file").files[0];
   if (!file) { projectError(new Error("请先选择 zip 文件")); return; }
+  if (!(await leave())) return;
   const btn = $("btn-import");
   btn.disabled = true;
   btn.textContent = "正在导入";
@@ -2872,7 +3054,7 @@ function zoom(factor, dy = $("viewer").clientHeight / 3) {
 
 function build() {
   if (ui.building) return ui.building.promise;
-  ui.building = { start: Date.now(), promise: null };
+  const mine = ui.building = { start: Date.now(), promise: null };
   $("btn-build").disabled = true;
   $("btn-build").classList.add("busy");
   tick();
@@ -2881,17 +3063,21 @@ function build() {
       if (ui.state?.project && !ui.state.shown_build) syncView().catch(() => {});
       await api("/api/build", {});
     } catch (e) {
-      if (e.code !== "build_running") { ui.autoTries = 2; fail(e); }
+      if (e.code !== "build_running" && ui.building === mine) { ui.autoTries = 2; fail(e); }
     } finally {
-      ui.building = null;
-      $("btn-build").disabled = false;
-      $("btn-build").classList.remove("busy");
-      $("build-label").textContent = "编译";
-      tick();
+      if (ui.building === mine) buildDone();
     }
     await refresh(true);
   })();
-  return ui.building.promise;
+  return mine.promise;
+}
+
+function buildDone() {
+  ui.building = null;
+  $("btn-build").disabled = false;
+  $("btn-build").classList.remove("busy");
+  $("build-label").textContent = "编译";
+  tick();
 }
 
 function tick() {
@@ -2998,7 +3184,7 @@ function onKey(ev) {
     if (ev.key === "f" && ui.loaded) { ev.preventDefault(); openFind(); return; }
   }
   if (ev.key === "Escape") {
-    if (!$("ver-menu").hidden) { toggleVersions(false); $("btn-versions").focus(); } else if (!$("more-menu").hidden) { toggleMenu(false); $("btn-more").focus(); } else if (!$("commit-form").hidden) $("commit-form").hidden = true;
+    if (!$("paper-menu").hidden) { togglePapers(false); $("btn-project").focus(); } else if (!$("ver-menu").hidden) { toggleVersions(false); $("btn-versions").focus(); } else if (!$("more-menu").hidden) { toggleMenu(false); $("btn-more").focus(); } else if (!$("commit-form").hidden) $("commit-form").hidden = true;
     else if (!$("find-bar").hidden) closeFind();
     else if (!$("chg-pop").hidden) hideChangePop();
     else if (ui.draft) dismissComposer();
@@ -3013,7 +3199,7 @@ function onKey(ev) {
   const h = hunks().find((x) => x.id === ui.active);
   const run = {
     j: () => stepChange(1), k: () => stepChange(-1), a: () => h && keep(h), c: () => h && startComment(h), r: () => h && !ev.repeat && !aiRunning() && !ui.building && revert([h.id]),
-    g: openGeneral, "+": () => zoom(1.15), "=": () => zoom(1.15), "-": () => zoom(1 / 1.15), 0: () => zoom(null),
+    g: openGeneral, p: () => togglePapers(), "+": () => zoom(1.15), "=": () => zoom(1.15), "-": () => zoom(1 / 1.15), 0: () => zoom(null),
     "\\": () => showSide(sideHidden(), true), "[": () => showLeft(leftHidden(), true),
   }[ev.key.toLowerCase()];
   if (run) { ev.preventDefault(); run(); }
@@ -3051,7 +3237,14 @@ on("commit-form", "submit", submitCommit);
 on("commit-cancel", "click", () => { $("commit-form").hidden = true; });
 on("btn-git-init", "click", gitInit);
 on("show-closed", "change", () => { renderLists(); renderOverlays(); });
-on("btn-project", "click", () => openProjectDialog().catch(projectError));
+on("btn-project", "click", () => (ui.state?.project ? togglePapers() : openProjectDialog().catch(projectError)));
+on("pm-open", "click", () => { togglePapers(false); openProjectDialog().catch(projectError); });
+on("pm-all", "click", () => openPapers().catch(papersError));
+on("w-all", "click", () => openPapers().catch(papersError));
+on("pm-find", "input", () => renderPaperMenu());
+on("paper-menu", "keydown", paperKeys);
+on("papers-open", "click", () => { $("papers-dialog").close(); openProjectDialog().catch(projectError); });
+window.addEventListener("pagehide", savePos);
 on("w-open", "click", () => openProjectDialog().catch(projectError));
 on("w-zip", "click", () => openProjectDialog("zip-section").catch(projectError));
 on("w-sample", "click", openSample);
@@ -3162,6 +3355,7 @@ on("m-paper", "click", () => { store.set("darkPaper", !store.get("darkPaper", fa
 darkMedia.addEventListener("change", applyTheme);
 document.addEventListener("pointerdown", (ev) => {
   if (!ev.target.closest("#more-menu, #btn-more")) toggleMenu(false);
+  if (!$("paper-menu").hidden && !ev.target.closest("#paper-menu, #btn-project")) togglePapers(false);
   if (!$("ver-menu").hidden && !ev.target.closest("#ver-menu, #btn-versions")) toggleVersions(false);
   if (!ev.target.closest("#commit-form, #btn-commit, #toast") && !$("commit-msg").value.trim()) $("commit-form").hidden = true;
 });
@@ -3210,7 +3404,7 @@ window.addEventListener("drop", async (ev) => {
   $("zip-file").files = files;
   await openProjectDialog("zip-section").catch(projectError);
 });
-window.addEventListener("beforeunload", (ev) => { if (writing() || $("general-body").value.trim() || [...ui.drafts.values()].some((v) => v.trim())) ev.preventDefault(); });
+window.addEventListener("beforeunload", (ev) => { if (unsaved()) ev.preventDefault(); });
 document.addEventListener("visibilitychange", () => { if (!document.hidden && ui.state) setTitle(); });
 
 function connection(e) {

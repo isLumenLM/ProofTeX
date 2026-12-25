@@ -110,7 +110,7 @@ description: 读取、回复和处理作者在 ProofTeX 里写在论文 PDF 上�
 - `{command} progress` 看写作进度：每一节的字数、待补的地方（TODO、找不到的引用）、批注，以及作者定稿了哪些。只读。数据或引用还没有的地方，写成 [TODO: 缺什么]，会列在进度里，不要编。
 - `{command} start` 要改稿件时先运行它，按它输出的规则改，逐条 `reply`，最后 `finish`。
 
-默认处理作者当前在 ProofTeX 中打开的稿件；要指定别的稿件，加 `--project "稿件目录"`。
+默认处理作者当前在 ProofTeX 中打开的稿件；要指定别的稿件，加 `--project "稿件目录"`。作者有几份稿件时，`{command} papers` 列出每一份的目录、待处理的批注和截止日期。
 `comments` 和 `start` 的输出会给出带稿件目录的完整命令，后面照抄即可，这样作者中途打开别的稿件也不会弄混。
 `reply` 和 `start` 加上 `--agent 你的名字`（如 Claude Code、Codex），作者就知道是谁在回复。
 {note}

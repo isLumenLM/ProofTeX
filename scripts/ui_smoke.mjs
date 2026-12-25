@@ -221,7 +221,7 @@ async function openPage() {
   await cdp.send("Page.navigate", { url: `http://127.0.0.1:${PORT}/` });
   await waitRendered(cdp, 1);
   cdp.key = async (k, code = "", modifiers = 0) => {
-    await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: k, code, modifiers, windowsVirtualKeyCode: k.length === 1 ? k.toUpperCase().charCodeAt(0) : { Enter: 13, Escape: 27 }[k] || 0 });
+    await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: k, code, modifiers, ...(k === "Enter" ? { text: "\r" } : {}), windowsVirtualKeyCode: k.length === 1 ? k.toUpperCase().charCodeAt(0) : { Enter: 13, Escape: 27 }[k] || 0 });
     await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: k, code, modifiers });
   };
   cdp.find = async (t) => { // 修订稿正要换上时先等它换好，免得取到旧页面上的位置
@@ -832,7 +832,7 @@ async function part2() {
   check(setOk, "稿件设置显示主文件、引擎和稿件文件夹以外的文件");
   await cdp.shot("11-settings");
   await cdp.click("#settings-close");
-  await cdp.click("#btn-project");
+  await cdp.click("#pm-open");
   await cdp.waitFor(`document.getElementById("project-dialog").open && document.querySelectorAll("#browse-list li").length`, 5000, "稿件对话框打开");
   check(await cdp.eval(`[...document.querySelectorAll("#browse-list li.tex .dir")].some((x) => x.textContent === "paper2") && document.getElementById("open-path").value.endsWith("part2")`), "可以浏览文件夹，含 .tex 的有标记");
   await cdp.shot("12-open");
@@ -855,7 +855,7 @@ src = pathlib.Path(sys.argv[1]); out = zipfile.ZipFile(sys.argv[2], "w")
 [out.write(f, "my-paper/" + f.relative_to(src).as_posix()) for f in src.rglob("*") if f.is_file() and "build" not in f.parts]
 out.close()`, path.join(REPO, "prooftex", "sample"), zipPath], { encoding: "utf-8" });
   check(z.status === 0, "生成测试用 zip", z.stderr);
-  await cdp.click("#btn-project");
+  await cdp.click("#pm-open");
   await cdp.waitFor(`document.getElementById("project-dialog").open`, 5000, "稿件对话框打开");
   const { root } = await cdp.send("DOM.getDocument", {});
   const { nodeId } = await cdp.send("DOM.querySelector", { nodeId: root.nodeId, selector: "#zip-file" });
@@ -865,10 +865,63 @@ out.close()`, path.join(REPO, "prooftex", "sample"), zipPath], { encoding: "utf-
   await cdp.click("#btn-import");
   await cdp.waitFor(`document.getElementById("project-name").textContent === "unzipped" && document.body.dataset.build === "1" && document.querySelector('.page[data-page="1"]')?.dataset.rendered === "1"`, 120000, "zip 导入后编译");
   check(fs.existsSync(path.join(zipDest, "main.tex")) && fs.existsSync(path.join(zipDest, "sections", "method.tex")), "zip 解压时去掉了唯一的顶层文件夹");
-  await cdp.click("#btn-project");
-  await cdp.waitFor(`document.querySelectorAll("#recent-list li").length === 2`, 5000, "最近打开有另外 2 个稿件");
-  check(true, "最近打开列出另外 2 个稿件");
-  await cdp.click("#project-close");
+
+  step("切换稿件");
+  const opened = (name) => `document.getElementById("project-name").textContent === ${JSON.stringify(name)} && document.querySelector('.page[data-page="2"]') && document.body.dataset.build`;
+  await cdp.eval(`(() => { const v = document.getElementById("viewer"); v.scrollTop += document.querySelector('.page[data-page="2"]').getBoundingClientRect().top - v.getBoundingClientRect().top + 150; })()`);
+  await sleep(400);
+  const top0 = await cdp.eval(`document.getElementById("viewer").scrollTop`);
+  await cdp.eval(`document.activeElement.blur()`);
+  await cdp.key("p");
+  await cdp.waitFor(`!document.getElementById("paper-menu").hidden && document.querySelectorAll("#pm-list button").length === 3 && document.activeElement.textContent.startsWith("paper2")`, 5000, "切换菜单");
+  check(await cdp.eval(`document.querySelector('#pm-list [aria-current="true"]').textContent.startsWith("unzipped")`), "按 P 列出 3 份稿件，焦点在上一份上");
+  await sleep(300);
+  await cdp.shot("12-switch");
+  await cdp.key("Enter");
+  await cdp.waitFor(opened("paper2"), 30000, "切换到 paper2");
+  check(await cdp.eval(`document.getElementById("paper-menu").hidden`), "按 Enter 切到上一份稿件");
+  await cdp.eval(`document.activeElement.blur()`);
+  await cdp.key("g");
+  await cdp.type("#general-body", "写到一半的话");
+  await cdp.eval(`[...document.querySelectorAll("#pm-list button")].find((b) => b.textContent.startsWith("unzipped")).click()`);
+  await cdp.waitFor(`document.getElementById("ask").open`, 3000, "提醒没写完的内容");
+  await cdp.click("#ask-no");
+  await sleep(400);
+  check(await cdp.eval(`document.getElementById("project-name").textContent === "paper2" && document.getElementById("general-body").value === "写到一半的话"`), "有没写完的内容时先确认，取消后原样保留");
+  await cdp.click("#general-form button[type=submit]");
+  await cdp.waitFor(`document.getElementById("general-form").hidden && document.getElementById("sidebar").textContent.includes("写到一半的话")`, 10000, "保存批注");
+  await cdp.eval(`(() => { const f = window.fetch; window.holdBuild = true; window.fetch = async (u, o) => { if (String(u) === "/api/build") while (window.holdBuild) await new Promise((r) => setTimeout(r, 100)); return f(u, o); }; document.getElementById("btn-build").click(); })()`);
+  await cdp.eval(`[...document.querySelectorAll("#pm-list button")].find((b) => b.textContent.startsWith("unzipped")).click()`);
+  await cdp.waitFor(opened("unzipped"), 30000, "编译时切换");
+  check(await cdp.eval(`!document.getElementById("btn-build").disabled && document.getElementById("build-label").textContent === "编译"`), "一份在编译时也能切到另一份");
+  await sleep(500);
+  const top1 = await cdp.eval(`document.getElementById("viewer").scrollTop`);
+  check(Math.abs(top1 - top0) < 4, "切回来时停在上次读到的位置", [top0, top1]);
+  await cdp.eval(`window.holdBuild = false`);
+  await sleep(1500);
+  check(await cdp.eval(`document.getElementById("toast").hidden && document.getElementById("project-name").textContent === "unzipped"`), "切换前发起的编译不会影响现在这份");
+  const refused = pageErrors.findIndex((e) => e.includes("/api/build") && e.includes("400")); // 晚到的编译请求被拒绝，浏览器会记一条
+  check(refused >= 0, "切换后才到的请求被拒绝，不会用在另一份稿件上");
+  if (refused >= 0) pageErrors.splice(refused, 1);
+
+  step("全部稿件");
+  await cdp.click("#pm-all");
+  const row = (name) => `[...document.querySelectorAll("#papers-table tbody tr")].find((r) => r.querySelector(".pp-go").textContent.includes(${JSON.stringify(name)}))`;
+  await cdp.waitFor(`document.querySelectorAll("#papers-table tbody tr").length === 3`, 10000, "总览");
+  const over = await cdp.eval(`[...document.querySelectorAll("#papers-table tbody tr")].map((r) => [...r.children].map((x) => x.textContent))`);
+  check(over[0][0].startsWith("unzipped") && /节/.test(over[0][1]) && (await cdp.eval(`${row("paper2")}.textContent.includes("1 条批注")`)), "总览列出每份稿件的定稿进度和批注", over);
+  await cdp.eval(`${row("我的 论文")}.querySelector(".pp-date").click()`);
+  const soon = new Date(Date.now() + 5 * 864e5), iso = `${soon.getFullYear()}-${String(soon.getMonth() + 1).padStart(2, "0")}-${String(soon.getDate()).padStart(2, "0")}`;
+  await cdp.eval(`(() => { const i = document.querySelector("#papers-table input[type=date]"); i.value = "${iso}"; i.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); })()`);
+  await cdp.waitFor(`document.querySelector("#papers-table tbody tr").textContent.includes("还有 5 天")`, 8000, "截止日期");
+  check(await cdp.eval(`document.querySelector("#papers-table tbody tr .pp-go").textContent === "我的 论文"`), "设了截止日期的稿件排到最前");
+  await cdp.shot("12-papers");
+  await cdp.eval(`${row("paper2")}.querySelector("button.icon").click()`);
+  await cdp.waitFor(`document.getElementById("ask").open`, 3000, "确认移除");
+  await cdp.click("#ask-yes");
+  await cdp.waitFor(`document.querySelectorAll("#papers-table tbody tr").length === 2`, 8000, "移除");
+  check(fs.existsSync(path.join(paper2, "main.tex")), "从列表移除，不删除稿件");
+  await cdp.click("#papers-dialog [data-close]");
 
   step("服务中断后恢复");
   await cdp.eval(`document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "g", bubbles: true }))`);

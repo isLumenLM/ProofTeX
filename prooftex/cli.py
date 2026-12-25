@@ -16,7 +16,7 @@ from pathlib import Path
 
 from prooftex import __version__
 from prooftex.errors import ProofTeXError
-from prooftex import doctor, handoff, importer, letter, progress, prompt, remote, reviews, skills, vcs, versions
+from prooftex import doctor, handoff, importer, letter, progress, papers, prompt, remote, reviews, skills, vcs, versions
 from prooftex.service import STATUSES, Project
 
 
@@ -37,7 +37,7 @@ class _Parser(argparse.ArgumentParser):
         hint = f"用法说明：{_command()} skill；全部命令：{_command()} --help"
         if m:
             message = f"没有 {m[1]} 这个命令。"
-            near = difflib.get_close_matches(m[1], ["comments", "reply", "start", "finish", "cancel", "build", "skill"], 1)
+            near = difflib.get_close_matches(m[1], ["comments", "reply", "start", "finish", "cancel", "build", "papers", "skill"], 1)
             if near:
                 message += f"是不是要用 {near[0]}？"
         else:
@@ -77,6 +77,10 @@ def build_parser() -> argparse.ArgumentParser:
     # ---- Agent 接口 ----
     s = sub.add_parser("progress", parents=[common], help="写作进度：每一节的字数、待补的地方、批注和是否定稿（纯文本，只读）")
     s.set_defaults(fn=lambda pr, a: progress.report(pr) if a.json else progress.text(pr))
+
+    s = sub.add_parser("papers", help="全部稿件：各有多少批注待处理、写作进度和截止日期（纯文本，只读）")
+    s.add_argument("--json", action="store_true", help="输出 JSON")
+    s.set_defaults(fn=None)
 
     s = sub.add_parser("reply", parents=[common], help="AI 回复一条批注，作者的界面立即显示")
     s.add_argument("id")
@@ -400,6 +404,9 @@ def main(argv: list[str] | None = None) -> int:
         r = doctor.report()
         sys.stdout.write((json.dumps({"ok": r["ready"], **r}, ensure_ascii=False, indent=2) if args.json else doctor.text(r)) + "\n")
         return 0 if r["ready"] else 1
+    if args.cmd == "papers":
+        sys.stdout.write((json.dumps({"ok": True, "papers": papers.overview()}, ensure_ascii=False, indent=2) if args.json else papers.text()) + "\n")
+        return 0
     if args.cmd == "skill":
         return _skill(args)
     if args.cmd == "import":

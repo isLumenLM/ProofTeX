@@ -29,9 +29,9 @@ import webbrowser
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
-from prooftex import __version__, doctor, handoff, edit, importer, letter, markup, progress, reviews, translate, vcs, versions
+from prooftex import __version__, doctor, handoff, edit, importer, letter, markup, papers, progress, reviews, translate, vcs, versions
 from prooftex.paths import app_home, project_data_dir, project_root
 from prooftex.errors import ProofTeXError
 from prooftex.service import Project, _union
@@ -56,9 +56,14 @@ class App:
         self.project_path = None
         self.port = port
         self.token = secrets.token_urlsafe(24)
-        self.build_lock = threading.Lock()  # 编译、切换稿件互斥
+        self._locks: dict[str, threading.Lock] = {}
         if project_path:
             self.switch(project_path)
+
+    @property
+    def build_lock(self) -> threading.Lock:
+        """每份稿件一把：一份在编译时，照样可以切换到另一份并编译。"""
+        return self._locks.setdefault(self.project_path or "", threading.Lock())
 
     def switch(self, path: str, main: str | None = None, engine: str | None = None,
                extra_paths: list[str] | None = None) -> dict:
@@ -170,12 +175,13 @@ class Handler(BaseHTTPRequestHandler):
         self._send(HTTPStatus.OK, target.read_bytes(), ctype)
 
     def _locked(self, fn):
-        if not self.app.build_lock.acquire(blocking=False):
+        lock = self.app.build_lock
+        if not lock.acquire(blocking=False):
             raise ProofTeXError("build_running", "已有编译正在进行，请稍后再试")
         try:
             return fn()
         finally:
-            self.app.build_lock.release()
+            lock.release()
 
     def _projects_api(self, method: str, path: str) -> None:
         """稿件管理：最近打开、打开文件夹、导入 zip、修改配置、信任 latexmkrc。"""
@@ -185,15 +191,13 @@ class Handler(BaseHTTPRequestHandler):
                                               "sample": SAMPLE.is_dir(), "version": __version__})
         if method == "POST" and path == "/api/projects/open":
             b = self._body()
-            res = self._locked(lambda: self.app.switch(str(b["path"]).strip().strip('"'),
-                                                       b.get("main") or None, b.get("engine") or None))
+            res = self.app.switch(str(b["path"]).strip().strip('"'), b.get("main") or None, b.get("engine") or None)
             return self._json(HTTPStatus.OK, {"ok": True, **res})
         if method == "GET" and path == "/api/projects/browse":
             return self._json(HTTPStatus.OK, {"ok": True, **browse((parse_qs(urlsplit(self.path).query).get("path") or [""])[0])})
         if method == "POST" and path == "/api/projects/sample":
             self._body()
-            return self._json(HTTPStatus.OK, {"ok": True, **self._locked(
-                lambda: self.app.switch(str(copy_sample())))})
+            return self._json(HTTPStatus.OK, {"ok": True, **self.app.switch(str(copy_sample()))})
         if method == "POST" and path == "/api/projects/import-zip":
             q = parse_qs(urlsplit(self.path).query)
             name = (q.get("name") or ["稿件.zip"])[0]
@@ -213,11 +217,8 @@ class Handler(BaseHTTPRequestHandler):
                             raise ProofTeXError("upload_incomplete", "上传中断")
                         f.write(chunk)
                         left -= len(chunk)
-
-                def do():
-                    root = importer.import_zip(tmp, dest)
-                    return {"imported_to": str(root), **self.app.switch(str(root))}
-                res = self._locked(do)
+                root = importer.import_zip(tmp, dest)
+                res = {"imported_to": str(root), **self.app.switch(str(root))}
             finally:
                 os.unlink(tmp)
             return self._json(HTTPStatus.OK, {"ok": True, **res})
@@ -246,6 +247,8 @@ class Handler(BaseHTTPRequestHandler):
             return None
         if path == "/api/projects" or path.startswith("/api/projects/"):
             return self._projects_api(method, path)
+        if path == "/api/papers" or path.startswith("/api/papers/"):
+            return self._papers_api(method, path)
         if method == "GET" and path == "/api/state" and not self.app.project_path:
             return self._json(HTTPStatus.OK, {"ok": True, "project": None, "shown_build": None, "last_build": None,
                                               "comments": [], "git": None, "ai": None})
@@ -263,9 +266,26 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(HTTPStatus.OK, {"ok": True, **translate.translate_many(folder, b.get("texts"), str(b.get("job") or ""), str(b.get("about") or ""))})
         p = self.app.project()
         try:
+            seen = self.headers.get("X-ProofTeX-Paper")
+            if method == "POST" and seen and unquote(seen) != str(p.root):  # 另一个窗口刚切换了稿件：别把批注写进别的论文
+                raise ProofTeXError("switched", "ProofTeX 已切换到另一份稿件，这一步没有执行")
             self._project_api(method, path, p)
         finally:
             p.conn.close()
+
+    def _papers_api(self, method: str, path: str) -> None:
+        """全部稿件：切换菜单和总览。"""
+        if method == "GET" and path == "/api/papers":
+            full = "full" in parse_qs(urlsplit(self.path).query)
+            return self._json(HTTPStatus.OK, {"ok": True, "current": self.app.project_path, "papers": papers.overview(full)})
+        if method == "POST" and path == "/api/papers/deadline":
+            b = self._body()
+            papers.set_deadline(str(b.get("path") or ""), str(b.get("date") or "") or None)
+            return self._json(HTTPStatus.OK, {"ok": True})
+        if method == "POST" and path == "/api/papers/forget":
+            papers.forget(str(self._body().get("path") or ""))
+            return self._json(HTTPStatus.OK, {"ok": True})
+        self._error(HTTPStatus.NOT_FOUND, "not_found", "不存在")
 
     def _translate_api(self, method: str, path: str) -> None:
         if method == "GET" and path == "/api/translate/settings":
@@ -306,12 +326,7 @@ class Handler(BaseHTTPRequestHandler):
             build_id = int(path.rsplit("/", 1)[1])
             return self._send(HTTPStatus.OK, p.pdf_path(build_id, self._view()).read_bytes(), "application/pdf")
         if method == "POST" and path == "/api/build":
-            if not self.app.build_lock.acquire(blocking=False):
-                raise ProofTeXError("build_running", "已有编译正在进行")
-            try:
-                result = p.build()
-            finally:
-                self.app.build_lock.release()
+            result = self._locked(p.build)
             return self._state(p, result=result)
         if method == "GET" and path.startswith("/api/compare/"):
             q = parse_qs(urlsplit(self.path).query)
@@ -514,7 +529,7 @@ def state(p: Project) -> dict:
                     "extra_paths": info["extra_paths"]},
         "shown_build": {"id": shown["id"], "finished_at": shown["finished_at"],
                         "page_sizes": json.loads(shown["page_sizes"] or "[]")} if shown else None,
-        "last_build": {"id": last["id"], "status": last["status"], "finished_at": last["finished_at"],
+        "last_build": {"id": last["id"], "status": last["status"], "finished_at": last["finished_at"], "started_at": last["started_at"],
                        "log_tail": last["log_tail"] if last["status"] == "failed" else None,
                        "seconds": (last["finished_at"] or 0) - last["started_at"],
                        "errors": issues.get("errors", []), "undefined": issues.get("undefined", [])} if last else None,

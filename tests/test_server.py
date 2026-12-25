@@ -1,6 +1,7 @@
 import http.client
 import json
 import os
+import shutil
 import socket
 import subprocess
 import sys
@@ -8,6 +9,7 @@ import tempfile
 import threading
 import unittest
 from unittest import mock
+from urllib.parse import quote
 
 from prooftex.server import make_server
 from prooftex.service import Project
@@ -37,6 +39,27 @@ class RestartTest(unittest.TestCase):
 
 
 class ServerTest(unittest.TestCase):
+    def test_wrong_paper_is_refused(self):
+        def post(paper):
+            c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+            self.addCleanup(c.close)
+            c.request("POST", "/api/comments", json.dumps({"general": True, "body": "x"}), {
+                "Host": f"127.0.0.1:{self.port}", "X-ProofTeX-Token": self.app.token, "Content-Type": "application/json", "X-ProofTeX-Paper": quote(paper)})
+            return json.loads(c.getresponse().read())
+        self.assertEqual(post(str(self.t.tmp / "别的论文"))["error"]["code"], "switched")
+        self.assertEqual(len(post(self.app.project_path)["comments"]), 1)
+
+    def test_switch_while_building(self):
+        other = self.t.tmp / "other"
+        shutil.copytree(self.t.root, other)
+        first = self.app.build_lock
+        with first:
+            self.assertEqual(json.loads(self.req("POST", "/api/build", {})[1])["error"]["code"], "build_running")
+            self.assertEqual(self.req("POST", "/api/projects/open", {"path": str(other)})[0].status, 200)
+            self.assertFalse(self.app.build_lock.locked())
+        light, full = (json.loads(self.req("GET", f"/api/papers{q}")[1])["papers"][0] for q in ("", "?full=1"))
+        self.assertEqual((light["name"], "progress" in light, "progress" in full), ("other", False, True))
+
     def setUp(self):
         self.t = TempProject().__enter__()
         self.t.fake_build(Project(self.t.root))

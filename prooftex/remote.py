@@ -16,7 +16,7 @@ from pathlib import Path
 from prooftex import importer, prompt
 from prooftex.errors import ProofTeXError
 
-ALLOWED = ("comments", "progress", "reply", "respond", "reviews", "start", "finish", "cancel", "build", "info", "version", "skill")  # 作者的操作不转发
+ALLOWED = ("comments", "progress", "reply", "respond", "reviews", "start", "finish", "cancel", "build", "info", "version", "papers", "skill")  # 作者的操作不转发
 _PROBE = re.compile(r"\.prooftex-here-[\w-]+")
 
 SCRIPT = r"""#!/bin/sh
@@ -110,7 +110,7 @@ def unpack(data: bytes) -> list[str]:
         return argv
     if argv[0] not in ALLOWED:
         raise ProofTeXError("not_for_ai", f"{argv[0]} 是作者的操作，不能从这里运行")
-    if argv[0] == "skill" or not probe:
+    if argv[0] in ("skill", "papers") or not probe:
         return argv
     if root is None:
         raise ProofTeXError("not_opened", "当前文件夹不是 ProofTeX 里打开过的稿件。请换到稿件文件夹运行，或请作者先在 ProofTeX 中打开它。")
