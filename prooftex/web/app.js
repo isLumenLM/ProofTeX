@@ -2802,6 +2802,8 @@ function togglePapers(on = $("paper-menu").hidden) {
   toggleMenu(false);
   toggleVersions(false);
   $("pm-find").value = "";
+  $("pm-none").hidden = !!ui.papers;
+  $("pm-none").textContent = "正在读取";
   if (ui.papers) renderPaperMenu(true); // 先显示上次的，马上换成新的
   const seq = ui.papersSeq = (ui.papersSeq || 0) + 1;
   getPapers(false).then((papers) => {
@@ -2809,7 +2811,12 @@ function togglePapers(on = $("paper-menu").hidden) {
     const first = !ui.papers;
     ui.papers = papers;
     if (!$("paper-menu").hidden) renderPaperMenu(first);
-  }).catch((e) => { togglePapers(false); fail(e); });
+  }).catch((e) => { // 菜单留着，把原因写在里面；下面的按钮照样能用
+    if (seq !== ui.papersSeq || $("paper-menu").hidden) return;
+    $("pm-none").hidden = false;
+    $("pm-none").textContent = e.message;
+    if (!$("paper-menu").contains(document.activeElement)) $("pm-open").focus({ focusVisible: false });
+  });
 }
 
 /** focus：把焦点放到上一份打开的稿件上，按 Enter 就能来回切换。 */
@@ -2850,7 +2857,7 @@ async function openPapers() {
   $("papers-error").textContent = "";
   if (!$("papers-dialog").open) $("papers-dialog").showModal();
   if (!$("papers-table").tBodies[0].children.length) $("papers-sum").textContent = "正在读取";
-  await loadPapers();
+  await loadPapers().catch((e) => { if (!ui.papers) $("papers-sum").textContent = ""; throw e; });
   clearInterval(papersTimer);
   papersTimer = setInterval(() => { // 开着的时候跟着更新
     if (!$("papers-dialog").open) clearInterval(papersTimer);

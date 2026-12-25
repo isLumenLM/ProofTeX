@@ -905,6 +905,11 @@ out.close()`, path.join(REPO, "prooftex", "sample"), zipPath], { encoding: "utf-
   if (refused >= 0) pageErrors.splice(refused, 1);
 
   step("全部稿件");
+  await cdp.eval(`(() => { const f = window.fetch; window.fetch = (u, o) => String(u).startsWith("/api/papers") ? Promise.resolve(new Response(JSON.stringify({ ok: false, error: { code: "not_found", message: "不存在" } }), { status: 404, headers: { "Content-Type": "application/json" } })) : f(u, o); window.realFetch = f; })()`);
+  await cdp.eval(`if (document.getElementById("paper-menu").hidden) document.getElementById("btn-project").click()`);
+  await cdp.waitFor(`document.getElementById("pm-none").textContent.includes("重新启动")`, 5000, "旧服务的提示");
+  check(await cdp.eval(`!document.getElementById("paper-menu").hidden && !document.getElementById("pm-none").hidden`), "后台还是旧版本时，切换菜单不消失，并写明要重新启动");
+  await cdp.eval(`window.fetch = window.realFetch`);
   await cdp.click("#pm-all");
   const row = (name) => `[...document.querySelectorAll("#papers-table tbody tr")].find((r) => r.querySelector(".pp-go").textContent.includes(${JSON.stringify(name)}))`;
   await cdp.waitFor(`document.querySelectorAll("#papers-table tbody tr").length === 3`, 10000, "总览");

@@ -42,6 +42,10 @@ export async function request(path, opts, retried = false) {
   if (/^application\/(pdf|octet-stream)/.test(res.headers.get("Content-Type") || "")) return res.arrayBuffer();
   const data = await res.json().catch(() => ({}));
   if (!data.ok) {
+    // 页面每次都读最新的文件，后台要重新启动才会更新：接口不存在就是更新后还没有重新启动
+    if (res.status === 404 && data.error?.code === "not_found" && data.error.message === "不存在") {
+      throw Object.assign(new Error("ProofTeX 更新后还没有重新启动。请重新运行启动脚本，再刷新页面。"), { code: "outdated" });
+    }
     throw Object.assign(new Error(data.error?.message || "请求失败"),
       { code: res.status === 401 ? "expired" : data.error?.code, details: data.error || {} });
   }
