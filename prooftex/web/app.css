@@ -394,7 +394,7 @@ body.resizing { cursor: col-resize; user-select: none; }
 #out-bar .s-final { background: var(--seal); }
 #out-bar :is(.s-gaps, .s-changed) { background: var(--hi); }
 #out-list, .out-gaps { list-style: none; margin: 0; padding: 0; }
-#out-list { flex: 1; min-height: 0; padding: 0 8px 24px 12px; overflow: auto; }
+#out-list { flex: 1; min-height: 0; padding: 0 2px 24px 12px; overflow: auto; scrollbar-gutter: stable; }
 #out-list > li { padding-left: calc(var(--in, 0) * 26px); }
 #out-list > li.where { padding: 10px 8px; }
 .out-row { --bg: var(--panel); position: relative; display: flex; align-items: last baseline; padding: 5px 8px; border-radius: 3px; background: var(--bg); font: 16px/22px var(--song); }
@@ -459,9 +459,9 @@ body.side-hidden:not(.no-project) #rail { display: flex; }
 #btn-general { margin-left: -10px; background: transparent; } #btn-general:hover { background: var(--wash); }
 #chg-prev { margin-left: -4px; }
 #change-progress { margin-left: 6px; }
-.list { list-style: none; margin: 0; padding: 0 0 24px; overflow: auto; flex: 1; min-height: 0; }
+.list { list-style: none; margin: 0; padding: 0 0 24px; overflow: auto; scrollbar-gutter: stable; flex: 1; min-height: 0; } /* 给滚动条留好位置：展开一条、列表变长时，别的条目不会跟着重新换行 */
 /* 列表里的一条：点中的变成白纸条，和页边一样 */
-.item { position: relative; margin: 0 8px 0 13px; padding: 12px 12px 14px 7px; border-radius: 2px; cursor: pointer; transition: background-color .16s; }
+.item { position: relative; margin: 0 2px 0 13px; padding: 12px 12px 14px 7px; border-radius: 2px; cursor: pointer; transition: background-color .16s; }
 .item + .item:not(.active)::before { content: ""; position: absolute; top: 0; left: 7px; right: 12px; height: 1px; background: var(--line-soft); }
 .item.active + .item::before { opacity: 0; }
 .item, .ft-p { scroll-margin: 10px; }
@@ -472,6 +472,9 @@ body.side-hidden:not(.no-project) #rail { display: flex; }
 .item .head { display: flex; gap: 8px; align-items: center; min-height: 20px; font-size: 12.5px; line-height: 20px; color: var(--muted); }
 .item .head .where { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .item .head > .where:last-child { font: 14px/20px var(--song); }
+.item.idle > .head { float: right; max-width: 45%; margin: 1px 0 0 14px; }
+.item.idle > .head > .badge { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); } /* 只念给读屏软件听 */
+.item.idle > .head + .body, .item.idle > .head + blockquote { margin-top: 0; }
 .item .body { margin-top: 5px; font: 17px/1.5 var(--kai); white-space: pre-wrap; overflow-wrap: anywhere; }
 .item blockquote { margin-top: 2px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .item.active blockquote { -webkit-line-clamp: 6; }
@@ -618,7 +621,7 @@ textarea[data-draft^="reply:"] { min-height: 0 !important; }
 #ft-progress::-moz-progress-bar { background: var(--fill); }
 #ft-count { font-variant-numeric: tabular-nums; white-space: nowrap; }
 #ft-error:not(:empty) { padding: 10px 20px; }
-#ft-list { padding: 0 8px 48px; }
+#ft-list { padding: 0 2px 48px 8px; }
 .ft-tip { padding: 4px 12px 0; font-size: 12.5px; color: var(--muted); }
 .ft-page { display: flex; align-items: center; gap: 10px; height: 30px; margin: 16px 12px 4px; font: 14px var(--song); color: var(--muted); }
 .ft-page::after { content: ""; order: 1; flex: 1; height: 1px; background: var(--line-soft); }
@@ -682,7 +685,9 @@ textarea[data-draft^="reply:"] { min-height: 0 !important; }
 body:not(.side-hidden) #toast { right: calc(var(--side-w, 372px) + 16px); }
 #toast.left { right: auto !important; left: 16px; }
 #toast.bad { background: #8f271d; }
-#toast button { height: 28px; margin-right: -8px; background: rgba(255, 255, 255, .15); color: #fff; }
+#toast-text { min-width: 0; overflow-wrap: anywhere; }
+#toast:has(#toast-go:not([hidden])) #toast-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+#toast button { flex: none; height: 28px; margin-right: -8px; background: rgba(255, 255, 255, .15); color: #fff; }
 #toast button:hover { background: rgba(255, 255, 255, .27); }
 
 dialog { width: min(600px, calc(100vw - 24px)); max-height: min(86vh, 820px); overflow: auto; padding: 0 30px 28px; border: 0; border-radius: 2px; background: var(--slip); color: var(--text); box-shadow: var(--cast), 0 30px 80px -20px rgba(10, 34, 30, .5); }

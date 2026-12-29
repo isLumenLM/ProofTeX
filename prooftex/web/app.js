@@ -395,7 +395,7 @@ function baseSha() {
 
 /** 版本列表：每一版的时间、改了几处、处理了哪些批注。 */
 function renderVersions() {
-  const g = git(), at = baseSha(), list = $("ver-list"), bodies = new Map(comments().map((c) => [c.id, c.body]));
+  const g = git(), at = baseSha(), list = $("ver-list"), bodies = new Map(comments().map((c) => [c.id, oneLine(c.body, true)]));
   const changes = ui.versions?.head === g.head ? ui.versions.changes : {};
   const rows = g.commits.map((c, i) => {
     const said = [...handledIds([c])].filter((id) => bodies.has(id)), n = changes[c.sha];
@@ -408,7 +408,7 @@ function renderVersions() {
   list.replaceChildren(...rows.map(({ c, said, facts }) => el("li", {},
     el("button", { type: "button", class: "ver", "data-sha": c.sha, "aria-current": String(c.sha === at), title: c.body || c.subject, onclick: () => pickVersion(c.sha) },
       el("span", { class: "ver-name", text: c.subject }), el("span", { class: "where", text: facts }),
-      ...said.slice(0, 3).map((id) => el("span", { class: "ver-said", text: bodies.get(id) })),
+      ...said.slice(0, 3).map((id) => el("span", { class: "ver-said" }, ...rich(bodies.get(id)))),
       said.length > 3 ? el("span", { class: "where", text: `还有 ${said.length - 3} 条` }) : null),
     el("div", { class: "ver-acts" },
       c.root ? null : el("button", { type: "button", class: "link", text: "这一版改了什么", onclick: () => openBetween(c.sha) }),
@@ -447,8 +447,8 @@ async function showBetween() {
     const d = await api(`/api/versions/between?base=${base}&head=${head}`);
     if ($("btw-base").value !== base || $("btw-head").value !== head) return; // 又换了版本
     const [a, b] = [all.findIndex((c) => c.sha === head), all.findIndex((c) => c.sha === base)];
-    const bodies = new Map(comments().map((c) => [c.id, c.body])), said = a < b ? [...handledIds(all.slice(a, b))].filter((id) => bodies.has(id)) : [];
-    $("btw-note").textContent = [a > b ? "前一个版本比后一个新，下面是倒回去的改动。" : "", d.hunks.length ? `共 ${d.hunks.length} 处改动。` : "", said.length ? `处理的批注：${said.map((id) => bodies.get(id)).join("；")}` : ""].filter(Boolean).join("");
+    const bodies = new Map(comments().map((c) => [c.id, oneLine(c.body, true)])), said = a < b ? [...handledIds(all.slice(a, b))].filter((id) => bodies.has(id)) : [];
+    $("btw-note").replaceChildren(...rich([a > b ? "前一个版本比后一个新，下面是倒回去的改动。" : "", d.hunks.length ? `共 ${d.hunks.length} 处改动。` : "", said.length ? `处理的批注：${said.map((id) => bodies.get(id)).join("；")}` : ""].filter(Boolean).join("")));
     list.replaceChildren(...d.hunks.map((h) => el("li", {}, el("div", { class: "where", title: h.file, text: [KIND[h.kind], where(h)].filter(Boolean).join("，") }), diffNode(h))));
     if (!d.hunks.length) list.replaceChildren(el("li", { class: "where", text: "这两个版本的文字一样。" }));
   } catch (e) { list.replaceChildren(el("li", { class: "error", text: e.message })); }
@@ -1323,7 +1323,7 @@ function drawRuler() {
     out.push(el("i", { class: `${cls}${now ? " now" : ""}`, style: `top:${(at * 100).toFixed(2)}%`, title, onclick: () => select(id, { scrollDoc: true, scrollList: true, note: sideHidden() }) }));
   };
   if (ui.pages.length && high > v.clientHeight + 40) {
-    for (const [x, cls, title] of [...(showNotes() ? openComments().map((c) => [c, "note", c.body.slice(0, 60)]) : []), ...(showMarks() ? pendingHunks().map((h) => [h, "chg", "修改"]) : [])]) {
+    for (const [x, cls, title] of [...(showNotes() ? openComments().map((c) => [c, "note", oneLine(c.body).slice(0, 60)]) : []), ...(showMarks() ? pendingHunks().map((h) => [h, "chg", "修改"]) : [])]) {
       const at = startOf(x);
       if (at) put(x.id, cls, at.page, at.rect[1], title);
     }
@@ -2265,7 +2265,13 @@ function noticeReplies(before) {
   const old = new Map(before.map((c) => [c.id, c.replies.length]));
   const fresh = comments().filter((c) => old.has(c.id) && c.replies.length > old.get(c.id) && c.replies.at(-1).actor === "agent");
   if (!fresh.length) return;
-  toast(fresh.length === 1 ? `${fresh[0].replies.at(-1).agent_name || "AI"} 回复了：${fresh[0].replies.at(-1).text.slice(0, 40)}` : `AI 回复了 ${fresh.length} 条批注`);
+  const last = fresh[0].replies.at(-1), ids = fresh.map((c) => c.id);
+  const go = () => { // 几条就一条条看过去，看完最后一条才收起
+    const left = ids.filter((id) => comments().some((c) => c.id === id)), id = left[(left.indexOf(ui.active) + 1) % left.length];
+    if (left.length) visit(left);
+    if (!left.length || id === left.at(-1)) hideToast();
+  };
+  toast(fresh.length === 1 ? rich(`${last.agent_name || "AI"} 回复了：${oneLine(last.text, true)}`) : `AI 回复了 ${fresh.length} 条批注`, { go });
   if (document.hidden) document.title = "AI 回复了你 - ProofTeX";
 }
 
@@ -2558,7 +2564,8 @@ const commentCard = (c) => {
 
 function renderComment(c) {
   const a = c.anchor || {}, active = ui.active === c.id, here = active && !inNote(), closed = c.status === "resolved";
-  const li = listItem([closed && "closed", c.review && "review"].filter(Boolean).join(" "), c.id, () => select(c.id, { scrollDoc: true }),
+  const idle = !c.review && label(c) === STATUS.pending; // 待处理是常态，不必条条都写；有了变化的才标出来，一眼看得见
+  const li = listItem([closed && "closed", c.review && "review", idle && "idle"].filter(Boolean).join(" "), c.id, () => select(c.id, { scrollDoc: true }),
     el("div", { class: "head" }, badge(c), c.review ? el("span", { class: "rv-no", text: reviewLabel(ui.reviewOnly ? { ...c.review, reviewer: "" } : c.review) }) : null, el("span", { class: "grow" }),
       el("span", { class: "where", title: a.file ? place(a.file, a.line_start) : "", text: a.page ? `第 ${startOf(c)?.page || a.page} 页` : a.file ? place(a.file, a.line_start) : c.change ? place(c.change.file) : "整篇稿件" })));
   const quote = a.selected_text || (a.kind === "region" ? gist(a.source_text) : a.source_text) || "";
@@ -3701,6 +3708,7 @@ function resetForProject(project) {
   fulltext.reset();
   closeComposer();
   hideChangePop();
+  undoing.next = null; // 上一份稿件的消息不带过来
   hideToast();
   closeFind();
   putAway();

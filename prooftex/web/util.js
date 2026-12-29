@@ -155,11 +155,15 @@ export function ask(title, body, ok, danger = false) {
 }
 
 let toastTimer = null, toastLasts = 0;
-/** 提示条上“撤销”做什么；为空时撤销上一次源码改动。 */
-export const undoing = { run: null };
-export function toast(msg, { undo = false, bad = false } = {}) {
-  $("toast-text").textContent = msg;
+/** 提示条上“撤销”做什么；为空时撤销上一次源码改动。next：等“撤销”用完再说的话。 */
+export const undoing = { run: null, next: null };
+/** go：提示条上的“去看”做什么。这类消息不急，不能把还没用的“撤销”顶掉。 */
+export function toast(msg, { undo = false, bad = false, go = null } = {}) {
+  if (go && !$("toast").hidden && !$("toast-undo").hidden) { undoing.next = [msg, { go }]; return; }
+  $("toast-text").replaceChildren(...[msg].flat());
   $("toast-undo").hidden = !undo;
+  $("toast-go").hidden = !go;
+  $("toast-go").onclick = go;
   undoing.run = typeof undo === "function" ? undo : null;
   $("toast").className = bad ? "bad" : "";
   $("toast").hidden = false;
@@ -169,14 +173,19 @@ export function toast(msg, { undo = false, bad = false } = {}) {
     return r.width && r.left < t.right && r.right > t.left && r.top < t.bottom && r.bottom > t.top;
   });
   $("toast").classList.toggle("left", busy);
-  toastLasts = undo || bad ? 12000 : 4000;
+  toastLasts = undo || bad ? 12000 : go ? 8000 : 4000;
   countDown(toastLasts);
 }
 const countDown = (ms) => { clearTimeout(toastTimer); toastTimer = setTimeout(hideToast, ms); };
 $("toast").addEventListener("pointerenter", () => clearTimeout(toastTimer)); // 正要去点“撤销”，不能刚好这时消失
 $("toast").addEventListener("pointerleave", () => countDown(Math.min(toastLasts, 4000)));
 export const fail = (e) => toast(e.message, { bad: true });
-export const hideToast = () => { $("toast").hidden = true; };
+export const hideToast = () => {
+  $("toast").hidden = true;
+  const next = undoing.next;
+  undoing.next = null;
+  if (next) toast(...next);
+};
 
 /** 只在本浏览器保存的偏好。 */
 export const store = {

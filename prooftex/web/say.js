@@ -74,6 +74,6 @@ export function blocks(text) {
   });
 }
 
-const flat = (spans) => spans.map((x) => (x.spans ? flat(x.spans) : scripts(x.text).map((p) => (p.at ? (p.at === "sup" ? "^" : "_") : "") + p.text).join(""))).join("");
-/** 连成一行的样子：引一句话、念给读屏软件听时用。 */
-export const oneLine = (text) => blocks(text).filter((b) => b.kind !== "gap").map((b) => (b.rows ? b.rows.map((r) => r.map(flat).join(" ")).join(" ") : b.spans ? `${b.mark ? `${b.mark} ` : ""}${flat(b.spans)}` : flat([b]))).join(" ").replace(/\s+/g, " ").trim();
+const flat = (spans, keep = false) => spans.map((x) => (x.spans ? flat(x.spans, keep) : keep ? x.text : scripts(x.text).map((p) => (p.at ? (p.at === "sup" ? "^" : "_") : "") + p.text).join(""))).join("");
+/** 连成一行的样子：引一句话、念给读屏软件听时用。keep：上下标的记号留着，交给页面去排。 */
+export const oneLine = (text, keep = false) => blocks(text).filter((b) => b.kind !== "gap").map((b) => (b.rows ? b.rows.map((r) => r.map((c) => flat(c, keep)).join(" ")).join(" ") : b.spans ? `${b.mark ? `${b.mark} ` : ""}${flat(b.spans, keep)}` : flat([b], keep))).join(" ").replace(/\s+/g, " ").trim();
