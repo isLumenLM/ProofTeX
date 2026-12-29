@@ -9,7 +9,7 @@ async function buildIndex(doc) {
   const index = [];
   for (let n = 1; n <= doc.numPages; n++) {
     const { items } = await (await doc.getPage(n)).getTextContent();
-    index.push(squash(items.map((x) => x.str || "")).text);
+    index.push(squash(items.map((x) => x.str || ""), true).text);
   }
   Object.assign(find, { doc, index });
   return index;
@@ -19,7 +19,7 @@ export async function search(doc, value, fromPage) {
   const seq = ++find.seq;
   const index = await buildIndex(doc);
   if (seq !== find.seq) return;
-  find.want = squash([value]).text;
+  find.want = squash([value], true).text;
   find.hits = index.flatMap((t, i) => allMatches(t, find.want).map((_, nth) => ({ page: i + 1, nth })));
   find.cur = find.hits.findIndex((h) => h.page >= fromPage);
   if (find.cur < 0 && find.hits.length) find.cur = 0;
@@ -40,7 +40,7 @@ export function paint(pages) {
     for (const p of pages) {
       if (!p.textReady) continue;
       const nodes = [...p.el.querySelectorAll(".textLayer span")].map((s) => s.firstChild).filter((n) => n?.nodeType === 3);
-      const { text, map } = squash(nodes.map((n) => n.data));
+      const { text, map } = squash(nodes.map((n) => n.data), true);
       allMatches(text, find.want).forEach((k, nth) => {
         const r = document.createRange(), a = map[k], z = map[k + find.want.length - 1];
         r.setStart(nodes[a[0]], a[1]);

@@ -20,7 +20,8 @@
 | `prooftex/doctor.py` | 检查本机需要的程序 |
 | `prooftex/sample/` | 随包提供的示例稿件，内容虚构 |
 | `prooftex/build.py`、`importer.py` | latexmk 调用；稿件识别与 zip 导入 |
-| `prooftex/server.py`、`web/` | 本地服务与界面（`app.js` 主逻辑，`find.js` 查找，`util.js` 通用函数，`diff.js` `geometry.js` `lines.js` `link.js` `text.js` 纯函数） |
+| `prooftex/server.py`、`web/` | 本地服务与界面。`app.js` 主逻辑，`fulltext.js` 译文，`find.js` 查找，`util.js` 通用函数；其余是纯函数：`diff.js` 改动怎么显示，`geometry.js` `lines.js` `text.js` 坐标、行和句子、查找，`place.js` 阅读次序，`link.js` 哪处修改是按哪条批注改的，`links.js` 论文里的链接，`texerrors.js` 把编译错误说成白话 |
+| `prooftex/web/vendor/fonts/` | 界面字体，由 `scripts/make_fonts.py` 从开源字体生成，来源见其中的 `VENDOR.md` |
 
 ```bash
 python3 -m unittest discover -s tests -t .                        # 单元测试（有 TeX 时多一项完整流程）
@@ -45,6 +46,18 @@ node scripts\ui_smoke.mjs
 - 测试和截图只用虚构稿件，不要提交真实论文。
 - SyncTeX 只能精确到行，反查时坐标偏一行就会命中相邻行，所以定位都要再用原文和上下文核对；拿不准时标成待确认，不自动改位置。
 - 用户可见的文字用中文，写清楚发生了什么、接下来怎么做。
+- 界面先变、再保存：`app.js` 的 `commit()` 先改页面上的数据，后台失败时退回来并说明原因。可以撤销的操作不弹确认框，给“撤销”。
+- 右侧两个列表按卡片更新（`util.js` 的 `fill()`）：卡片的 `sig` 要写明它会变的一切，漏一样，那一样变了卡片不会跟着变。页面上的标记也只重画受影响的页（`renderOverlays(ids)`）。
+- 界面文件每次都从磁盘读，后台程序要重新启动才更新。两边不一致时页面顶上会提醒，所以新接口不存在时旧后台也不能让页面出错。
+
+### 样子
+
+像一份校样摊在青色的书桌上。颜色都在 `app.css` 开头的变量里，浅色、深色各一套，不要在别处写死颜色。
+
+- 只有论文和正在处理的便签是白的，其余都是桌面和它的深浅。
+- 宋体和 Computer Modern 是论文里的字、标题和数字；楷体是作者写的批注；黑体是操作和 AI 说的话。
+- 黄是批注，绿是增加，红是删除，蓝是能点的。除了左上角的标志，朱红的印章只在定稿、全部看完时出现。
+- 动效只用来回应操作，系统设了“减少动态效果”时不动。
 
 ## 发布
 

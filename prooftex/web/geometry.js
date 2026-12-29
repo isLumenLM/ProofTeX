@@ -12,9 +12,10 @@ export function clientRectToPdf(rect, pageBox, scale, pageSize) {
   return [x0, y0, x1, y1].map((v) => Math.round(v * 100) / 100);
 }
 
-/** PDF 矩形 → 页面元素内的 CSS 像素位置。 */
-export function pdfRectToCss([x0, y0, x1, y1], scale) {
-  return { left: x0 * scale, top: y0 * scale, width: (x1 - x0) * scale, height: (y1 - y0) * scale };
+/** PDF 矩形 → 页面元素内的位置。写成 --s（当前比例，1bp 等于多少像素）的倍数，缩放时不用重算。 */
+export function pdfRectToCss([x0, y0, x1, y1]) {
+  const at = (v) => `calc(${Math.round(v * 100) / 100} * var(--s))`;
+  return { left: at(x0), top: at(y0), width: at(x1 - x0), height: at(y1 - y0) };
 }
 
 /** 把文本层产生的大量小矩形按行合并：垂直方向重叠超过较矮者一半的视为同一行。

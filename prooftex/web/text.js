@@ -1,12 +1,14 @@
 // 纯函数：查找用的文本处理。不依赖 DOM，可在 Node 中测试。
 
-/** 去掉空白并转小写，跨行、跨片段都能匹配；map[i] 为第 i 个字符的来源。 */
-export function squash(parts) {
+/** 去掉空白并转小写，跨行、跨片段都能匹配；map[i] 为第 i 个字符的来源。
+ *  loose：连字符也去掉——重新排版后，单词在行末断开的地方会变。 */
+export function squash(parts, loose = false) {
+  const skip = loose ? /[\s\u00ad\u2010-]/ : /\s/;
   let text = "";
   const map = [];
   parts.forEach((s, p) => {
     for (let i = 0; i < s.length; i++) {
-      if (/\s/.test(s[i])) continue;
+      if (skip.test(s[i])) continue;
       const c = s[i].toLowerCase();
       text += c.length === 1 ? c : s[i];
       map.push([p, i]);
@@ -21,7 +23,7 @@ export function squash(parts) {
  * 断开处必须正好在一页的行末和另一页的行首，免得把别处相同的字标出来。
  */
 export function restOnPage(part, there, own, dir) {
-  const want = squash([part]).text, a = squash(there), b = squash(own);
+  const want = squash([part], true).text, a = squash(there, true), b = squash(own, true);
   if (want.length < 2 || a.text.includes(want)) return [];
   const span = (k, n) => { // 相邻页上第 k 个字符起的 n 个字符，按行分开
     const out = [];
@@ -43,6 +45,31 @@ export function restOnPage(part, there, own, dir) {
     if (at.length) return span(dir > 0 ? at[0] : at.at(-1), rest.length);
   }
   return [];
+}
+
+/**
+ * 修订稿里，原句中间夹着被删去的字。跳过夹着的部分去找，返回整句的 [开头, 结尾之后]；找不到、对得太碎时为 null。
+ * text、want 都已去掉空白；most 为一处最多夹多少字。
+ */
+export function withGaps(text, want, most = 500) {
+  for (const seed of [6, 2]) {
+    const found = [];
+    for (const from of want.length > seed ? allMatches(text, want.slice(0, seed)) : []) {
+      let i = seed, j = from + seed, skipped = 0, gaps = 0;
+      while (i < want.length) {
+        if (text[j] === want[i]) { i++; j++; continue; }
+        const k = text.indexOf(want.slice(i, i + 6), j + 1);
+        if (k < 0 || k - j > most) break;
+        skipped += k - j;
+        gaps++;
+        j = k;
+      }
+      if (i === want.length && want.length / (gaps + 1) >= 4) found.push({ from, to: j, skipped });
+    }
+    found.sort((a, b) => a.skipped - b.skipped);
+    if (found.length) return found[1]?.skipped === found[0].skipped ? null : [found[0].from, found[0].to];
+  }
+  return null;
 }
 
 export function allMatches(text, want) {

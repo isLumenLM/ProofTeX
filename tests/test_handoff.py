@@ -345,7 +345,7 @@ class HandoffTest(AgentCase):
         handoff.finish(self.p, "改回")
         self.assertIn("C001: 改回三个", vcs.log(self.t.root)[0]["body"])
         self.p.add_comment_general("还没处理")
-        self.assertEqual(self.p.resolve_all(handled=True), 2)
+        self.p.resolve_many(["C001", other])
         self.assertEqual([self.status(x) for x in ("C001", other, "C003")], ["resolved", "resolved", "pending"])
 
     def test_rest_of_the_repository(self):
@@ -414,7 +414,7 @@ class HandoffTest(AgentCase):
         self.assertIn("很长的答复", self.cli("comments", "show", "c002")[1])
         more(30, False)
         self.assertLess(len(self.cli("comments")[1]) - base, 4000)
-        self.p.resolve_all(handled=True)
+        self.p.resolve_many([r["id"] for r in self.p.conn.execute("SELECT id FROM comments WHERE status = 'awaiting_review'")])
         self.assertEqual(json.loads(self.cli("comments", "--json")[1])["closed"], 60)
         self.assertEqual(len(json.loads(self.cli("comments", "list")[1])["comments"]), 31)
         self.assertEqual(len(json.loads(self.cli("comments", "list", "--all")[1])["comments"]), 91)

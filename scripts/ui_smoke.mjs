@@ -268,6 +268,40 @@ async function part1() {
   const src = () => fs.readFileSync(mfile, "utf-8");
   const fit = await cdp.eval(`(() => { const v = document.getElementById("viewer"); return [v.scrollWidth, v.clientWidth]; })()`);
   check(fit[0] <= fit[1], "默认适合宽度，没有横向滚动条", fit);
+
+  step("翻阅，论文里的链接");
+  {
+    const top = () => cdp.eval(`Math.round(document.getElementById("viewer").scrollTop)`);
+    const page = (k, code) => async () => { // 滚动由浏览器自己做，要发原始的按键
+      await cdp.send("Input.dispatchKeyEvent", { type: k === " " ? "keyDown" : "rawKeyDown", key: k, windowsVirtualKeyCode: code, ...(k === " " ? { text: " " } : {}) });
+      await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: k, windowsVirtualKeyCode: code });
+      await sleep(500);
+      return top();
+    };
+    const [pgdn, space, home] = [page("PageDown", 34), page(" ", 32), page("Home", 36)];
+    const read = [await top(), await pgdn(), await home()];
+    await cdp.clickAt(...await cdp.eval(`(() => { const r = document.getElementById("zoom-label").getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })()`)); // 用鼠标点过顶栏的按钮
+    await sleep(300);
+    read.push(await space(), await home());
+    check(read[1] > read[0] + 200 && read[2] === 0 && read[3] > 200 && read[4] === 0, "打开就能用 PageDown、空格翻；点过顶栏的按钮之后也一样", read);
+    const ref = (await find("examples [1")).end, from = await top();
+    await cdp.mouse("mouseMoved", ref[0] - 90, ref[1] - 40, 0);
+    await cdp.mouse("mouseMoved", ref[0] - 2, ref[1], 0);
+    await cdp.waitFor(`!document.getElementById("peek").hidden && document.querySelector("#peek canvas")`, 6000, "链接的预览");
+    const seen = await cdp.eval(`(() => { const c = document.querySelector("#peek canvas"), d = c.getContext("2d").getImageData(0, 0, c.width, c.height).data; let ink = 0; for (let i = 0; i < d.length; i += 4) if (d[i] < 128) ink++; return [c.width, c.height, ink, document.getElementById("peek").textContent, document.querySelectorAll(".link-hot").length]; })()`);
+    check(seen[0] > 200 && seen[1] < 160 && seen[2] > 300 && seen[3] === "第 2 页" && seen[4] === 1, "指向引用，就地看到那条文献", seen);
+    await cdp.shot("01b-peek");
+    await cdp.clickAt(ref[0] - 2, ref[1]);
+    await cdp.waitFor(`!document.getElementById("btn-back").hidden && document.getElementById("page-input").value === "2"`, 5000, "点引用跳过去");
+    await sleep(500);
+    const went = [await top(), await text("#btn-back"), await cdp.eval(`document.getElementById("peek").hidden && document.getElementById("composer").hidden`)];
+    await cdp.click("#btn-back");
+    await cdp.waitFor(`document.getElementById("btn-back").hidden`, 5000, "回到刚才的位置");
+    await sleep(700);
+    check(went[0] > from + 200 && went[1] === "第 1 页" && went[2] && Math.abs(await top() - from) < 3, "点引用跳到文献，再一步回到刚才读的地方", [from, went, await top()]);
+    await cdp.mouse("mouseMoved", 20, 500, 0);
+    await cdp.eval(`document.getElementById("viewer").scrollTop = 0`);
+  }
   await cdp.click("#btn-left");
   await sleep(500);
   await cdp.waitFor(`document.querySelectorAll("#out-list .out-final").length >= 2`, 10000, "左侧的章节");
@@ -298,7 +332,7 @@ async function part1() {
   const mids = [await mid("#edge-left"), await mid("#edge-side")];
   await cdp.shot("01-edges");
   mids.push(await mid("#edge-left"), await mid("#edge-side"));
-  check(JSON.stringify(mids) === "[[0,452],[0,0],[328,0],[328,452]]", "边线正中的按钮收起、打开两侧栏", mids);
+  check(JSON.stringify(mids) === "[[0,452],[0,0],[348,0],[348,452]]", "边线正中的按钮收起、打开两侧栏", mids);
   const w1 = [await wide("#left"), await wide("#sidebar"), await wide("#viewer")];
   await cdp.shot("01-resized");
   check(w1[0] === w0[0] + 60 && w1[1] === w0[1] + 80 && w1[2] === w0[2] - 140 && await cdp.eval(centered) < 3 && await cdp.eval(`document.getElementById("composer").hidden && !String(getSelection())`), "拖动两侧栏的边线调整宽度，论文跟着重新排布", { w0, w1 });
@@ -445,7 +479,7 @@ async function part1() {
   await cdp.waitFor(`document.getElementById("ai-bar").className === "done" && document.getElementById("change-count").textContent === "2" && document.querySelectorAll("#pages .chg-bar").length >= 2 && document.getElementById("tab-changes").classList.contains("on") && document.body.dataset.view && document.querySelector('.page[data-page="2"]')?.dataset.rendered === "1"`, 120000, "AI 完成并标出修改");
   const done = await cdp.eval(`({ title: document.getElementById("ai-title").textContent, text: document.getElementById("ai-text").textContent,
     tab: document.getElementById("tab-changes").classList.contains("on"), open: document.getElementById("comment-count").textContent })`);
-  check(done.tab && done.text.includes("数据集数量改为两个") && done.text.includes("请说明 N 的含义") && done.open === "3",
+  check(done.tab && done.text.includes("数据集数量改为两个") && done.text.includes("2 条批注等你回复") && done.open === "3",
     "AI 改完后自动编译、存为新版本并跳到修改；批注都还在", done);
   check(cli("comments", "get", "C001").replies[0]?.text === "答复 C001", "AI 的说明写回批注");
   await cdp.waitFor(`document.querySelector('#pages .hl.handled[data-id="C001"]')`, 10000, "改好的批注仍标在新版本上").catch(() => {});
@@ -488,6 +522,15 @@ async function part1() {
 
   step("保留修改、查找、快捷键、编辑批注");
   await cdp.eval(`document.activeElement.blur()`);
+  await cdp.key("Escape");
+  await key("j");
+  await cdp.waitFor(`document.querySelector("#comment-list .item.active")`, 3000, "J 选中批注");
+  const walk1 = await cdp.eval(`document.querySelector("#comment-list .item.active").dataset.id`);
+  await key("j");
+  const walk2 = await cdp.eval(`document.querySelector("#comment-list .item.active").dataset.id`);
+  await key("k");
+  check(walk1 !== walk2 && await cdp.eval(`document.querySelector("#comment-list .item.active").dataset.id`) === walk1, "右侧在“批注”时，J、K 逐条看批注", [walk1, walk2]);
+  await cdp.click("#tab-changes");
   await key("j");
   await cdp.waitFor(`document.querySelector("#change-list .item.active")`, 3000, "J 选中修改");
   const order = await cdp.eval(`[...document.querySelectorAll("#change-list .item")].map((x) => x.dataset.id)`);
@@ -512,8 +555,22 @@ async function part1() {
   step("在页边便签里回复");
   await cdp.click("#btn-side");
   await sleep(600);
-  await cdp.click('.balloon[data-id="C002"]');
+  const NOTE2 = `(() => { const v = document.getElementById("viewer"), b = v.getBoundingClientRect(), all = [...document.querySelectorAll(".margin:not(.left) .balloon:not(.gone)")].map((n) => n.getBoundingClientRect()).sort((x, y) => x.top - y.top), n = document.querySelector('.balloon[data-id="C002"]').getBoundingClientRect();
+    return { x: n.left + 40, y: n.top + 12, above: Math.round(n.top - b.top), below: Math.round(b.bottom - n.bottom), scroll: Math.round(v.scrollTop), hit: all.filter((r, i) => i && r.top < all[i - 1].bottom - 1).length }; })()`;
+  await cdp.eval(`(() => { const v = document.getElementById("viewer"); v.scrollTop -= v.getBoundingClientRect().bottom - 60 - document.querySelector('.balloon[data-id="C002"]').getBoundingClientRect().top; })()`); // 只露出头两行
+  await sleep(500);
+  const low = await cdp.eval(NOTE2);
+  await cdp.clickAt(low.x, low.y);
   await cdp.waitFor(`document.querySelector('.balloon[data-id="C002"] textarea')`, 5000, "便签里的回复框");
+  await sleep(500);
+  const opened = await cdp.eval(NOTE2);
+  check(opened.above >= 0 && opened.below >= 0 && opened.scroll === low.scroll && !opened.hit, "点开屏幕最下面的便签：整张都看得见，页面不动，不压别的便签", { low, opened });
+  await cdp.eval(`document.querySelector('.balloon[data-id="C002"] textarea').focus({ preventScroll: true })`);
+  await cdp.send("Input.insertText", { text: "写得很长的一段回复。".repeat(20) });
+  await sleep(500);
+  const longer = await cdp.eval(NOTE2);
+  check(longer.above >= 0 && longer.below >= 0 && !longer.hit, "回复越写越长：整张仍然看得见，别的便签让开", { opened, longer });
+  await cdp.eval(`(() => { const t = document.querySelector('.balloon[data-id="C002"] textarea'); t.value = ""; t.dispatchEvent(new Event("input", { bubbles: true })); })()`);
   check(await cdp.eval(`!(${SIDE}) && document.querySelector('.balloon[data-id="C002"]').textContent.includes("答复 C002")`), "右侧收起时，点便签就能看到完整的往来并回复，不展开右侧栏");
   await cdp.type('.balloon[data-id="C002"] textarea', "先写半句");
   await cdp.eval(`document.getElementById("show-closed").click()`);
@@ -546,17 +603,19 @@ async function part1() {
   await cdp.click(`${N2} .b-reply, ${N2} .b-body`);
   await cdp.waitFor(`document.querySelector('${N2} textarea')`, 3000, "列表开着时点便签");
   const desk = await cdp.eval(`({ note: [...document.querySelectorAll('${N2} .actions button')].map((b) => b.textContent), list: document.querySelectorAll('#comment-list .item[data-id="C002"] :is(textarea, .actions button, .re-btn)').length, open: ${SIDE} })`);
-  check(desk.open && ["回复", "关闭", "编辑", "删除"].every((t) => desk.note.includes(t)) && desk.list === 0, "右侧列表开着时，点便签也能在便签里回复、关闭、编辑、删除", desk);
+  check(desk.open && ["回复", "解决", "编辑", "删除"].every((t) => desk.note.includes(t)) && desk.list === 0, "右侧列表开着时，点便签也能在便签里回复、解决、编辑、删除", desk);
   await cdp.eval(`[...document.querySelectorAll('${N2} .actions button')].find((b) => b.textContent === "编辑").click()`);
   check(await cdp.eval(`document.activeElement?.dataset?.draft === "edit:C002" && !!document.activeElement.closest('${N2}') && document.querySelectorAll('[data-draft="edit:C002"]').length === 1`), "在便签里编辑，光标就在便签里");
   await cdp.shot("06f-note-with-list");
   await cdp.key("Escape");
   await cdp.waitFor(`!document.querySelector('[data-draft="edit:C002"]')`, 3000, "取消编辑");
   await cdp.eval(`[...document.querySelectorAll('${N2} .actions button')].find((b) => b.textContent === "删除").click()`);
-  await cdp.waitFor(`document.getElementById("ask").open`, 3000, "删除前确认");
-  await cdp.key("Escape");
-  await cdp.waitFor(`!document.getElementById("ask").open`, 3000, "取消删除");
-  await cdp.shot("06g-note-actions");
+  await cdp.waitFor(`!document.querySelector('.balloon[data-id="C002"], #comment-list .item[data-id="C002"]') && !document.getElementById("toast").hidden`, 3000, "删掉");
+  await cdp.shot("06g-deleted");
+  await cdp.eval(`document.activeElement.blur()`);
+  await key("z", "KeyZ", 2);
+  await cdp.waitFor(`document.querySelector('.balloon[data-id="C002"]') && document.querySelector('#comment-list .item[data-id="C002"]')`, 8000, "撤销删除");
+  check(cli("comments", "get", "C002").status === "pending" && await cdp.eval(`!document.getElementById("ask").open`), "删除不再问一遍；按 Ctrl+Z 就回来");
   await cdp.click("#tab-comments");
   await cdp.click('#comment-list .item[data-id="C002"]');
   await cdp.waitFor(`document.querySelector('#comment-list .item[data-id="C002"] textarea')`, 3000, "回复框");
@@ -660,9 +719,12 @@ async function part1() {
   check(await cdp.eval(`document.getElementById("composer-body").value === "写到一半" && document.body.dataset.build === "${before}"`), "在别处改稿后自动编译；正在写的批注不被打断");
   const top0 = await cdp.eval(`document.getElementById("viewer").scrollTop`);
   await cdp.click("#composer-cancel");
-  await cdp.waitFor(`document.getElementById("ask").open`, 3000, "放弃前确认");
-  await cdp.shot("08b-ask");
-  await cdp.click("#ask-yes");
+  await cdp.click("#toast-undo");
+  await cdp.waitFor(`!document.getElementById("composer").hidden && document.getElementById("composer-body").value === "写到一半"`, 3000, "撤销放弃");
+  check(await cdp.eval(`document.body.dataset.build === "${before}"`), "放弃写了一半的批注不用确认，撤销就回来");
+  await cdp.shot("08b-back");
+  await cdp.key("Escape");
+  await cdp.eval(`document.getElementById("toast").hidden = true`);
   await cdp.waitFor(`Number(document.body.dataset.build) > ${before}`, 60000, "写完后换上新结果");
   check(Math.abs((await cdp.eval(`document.getElementById("viewer").scrollTop`)) - top0) < 40, "换上新的 PDF 时停在原来的位置");
   fs.writeFileSync(path.join(PAPER, "sections", "intro.tex"), fs.readFileSync(path.join(PAPER, "sections", "intro.tex"), "utf-8").replace("\nAn extra sentence.\n", ""));
@@ -802,6 +864,12 @@ async function part4() {
   await cdp.click("#btn-build");
   await cdp.waitFor(`!document.getElementById("undef-warning").hidden`, 60000, "未定义引用提示");
   check((await text("#undef-warning")).includes("nosuch2020"), "引用了不存在的文献时提示");
+  await cdp.waitFor(`!document.querySelector("#btn-build.busy") && !document.querySelector("#btn-marks.busy")`, 60000, "修订稿排好");
+  await cdp.eval(`document.getElementById("viewer").scrollTop = 1e6`);
+  await sleep(300);
+  await cdp.click("#undef-warning button");
+  const at = `[...document.querySelectorAll("#pages .textLayer span")].find((x) => x.textContent.startsWith("See"))?.getBoundingClientRect().top`;
+  check(await cdp.waitFor(`${at} > 100 && ${at} < innerHeight - 40`, 5000, "跳到问号处").catch(() => false), "点提示里的条目，跳到它用在的地方", await cdp.eval(at));
 
   step("编译失败");
   const main = path.join(PAPER, "main.tex");
@@ -809,13 +877,22 @@ async function part4() {
   await cdp.click("#btn-build");
   await cdp.waitFor(`!document.getElementById("build-warning").hidden`, 120000, "编译失败提示");
   const warn = await cdp.eval(`document.getElementById("build-warning-text").textContent`);
-  check(warn.includes("main.tex 第") && warn.includes("Undefined control sequence") && warn.includes("仍是上一次") && (await cdp.eval(`document.querySelectorAll(".page").length === 2`)), "编译失败时指出文件、行号和原因，并保留上一次结果", warn);
+  check(warn.includes("main.tex 第") && warn.includes("没有 \\undefinedcommandforsmoketest 这个命令") && warn.includes("仍是上一次") && (await cdp.eval(`document.querySelectorAll(".page").length === 2`)), "编译失败时指出文件、行号和原因，并保留上一次结果", warn);
   check(ai("comments").stdout.includes("Undefined control sequence"), "AI 用 comments 就能看到编译错误");
   const t0 = Date.now();
   const settled = await cdp.waitFor(`document.getElementById("mark-state").hidden && document.body.dataset.view && document.querySelector('.page[data-page="1"]')?.dataset.rendered === "1" && [...document.querySelectorAll("#pages .textLayer span")].some((x) => x.textContent.includes("See"))`, 60000, "编译失败后修订稿更新").catch(() => false);
   check(settled, "编译失败后，上一次结果的修订稿照常排好", { ms: Date.now() - t0 });
   check(await cdp.eval(`document.querySelector("#change-list .item .head").textContent.startsWith("第 1 页") && document.querySelectorAll("#pages .chg-bar").length === 1`), "文件末尾新增的段落也能定位");
   await cdp.shot("10-build-failed");
+  await cdp.click("#build-fix");
+  await cdp.waitFor(`!document.getElementById("editor").hidden`, 5000, "打开出错的几行");
+  const fix = await cdp.eval(`(() => { const t = document.getElementById("editor-text"); return [t.value.slice(t.selectionStart, t.selectionEnd), document.getElementById("editor-where").textContent, document.activeElement === t]; })()`);
+  await cdp.shot("10b-fix");
+  await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Delete", windowsVirtualKeyCode: 46 });
+  await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Delete", windowsVirtualKeyCode: 46 });
+  await cdp.key("Enter", "", 2);
+  const mended = await cdp.waitFor(`document.getElementById("editor").hidden && document.getElementById("build-warning").hidden && !document.querySelector("#btn-build.busy")`, 60000, "改好后编译通过").catch(() => false);
+  check(mended && fix[0] === "\\undefinedcommandforsmoketest" && fix[1].startsWith("main.tex") && fix[2] && !fs.readFileSync(main, "utf-8").includes("undefinedcommand"), "编译失败时打开出错的几行，原处改好", fix);
 
   noErrors();
 }
@@ -936,16 +1013,22 @@ out.close()`, path.join(REPO, "prooftex", "sample"), zipPath], { encoding: "utf-
   server.kill();
   await cdp.waitFor(`!document.getElementById("offline").hidden`, 30000, "连接不上的提示");
   await cdp.shot("12-offline");
-  check(await cdp.eval(`document.getElementById("offline-text").textContent.includes("start.cmd") && document.getElementById("btn-reload").hidden`), "服务停止后提示怎么恢复");
+  check(await cdp.eval(`document.getElementById("offline-text").textContent.includes("重新启动") && document.getElementById("stale").hidden && document.getElementById("btn-reload").hidden`), "服务停止后提示怎么恢复");
   await cdp.click("#general-form button[type=submit]");
   await cdp.waitFor(`document.getElementById("general-error").textContent.includes("连接不上")`, 5000, "提交失败的提示");
-  await startServer([]);
+  const again = await startServer([]);
   await cdp.waitFor(`document.getElementById("offline").hidden`, 20000, "自动恢复");
   check(await cdp.eval(`document.getElementById("general-body").value === "写到一半服务停了" && !document.getElementById("general-form").hidden`), "服务重启后自动接上，没写完的批注还在");
   pageErrors.splice(errorsBefore); // 断开期间浏览器自己记录的网络错误
   await cdp.click("#general-form button[type=submit]");
   await cdp.waitFor(`document.getElementById("general-form").hidden && document.getElementById("sidebar").textContent.includes("写到一半服务停了")`, 10000, "恢复后提交");
   check(true, "恢复后批注可以正常提交");
+  await cdp.eval(`(() => { document.querySelector('meta[name="prooftex-ui"]').content = "更新前的界面"; window.oldPage = true; })()`);
+  again.kill();
+  await startServer([]);
+  await cdp.waitFor(`!window.oldPage && document.readyState === "complete" && document.querySelector(".page[data-rendered]")`, 30000, "更新后自己刷新");
+  check(await cdp.eval(`document.getElementById("offline").hidden && document.getElementById("stale").hidden`), "更新并重新启动后，没有写到一半的内容时页面自己换上新的");
+  pageErrors.splice(errorsBefore);
 
   step("第一次使用：欢迎页");
   await startServer([], PORT + 1, { PROOFTEX_HOME: path.join(WORK, "home2") });
@@ -1014,6 +1097,8 @@ async function part3() {
   await cdp.waitFor(`!document.getElementById("chg-pop").hidden && document.querySelector("#chg-pop .keep") && document.body.classList.contains("side-hidden")`, 3000, "在页面上取舍");
   check(true, "右侧收起时，J 跳到修改并在页面上给出保留和撤回");
   await sleep(500);
+  const beside = await cdp.eval(`(() => { const p = document.getElementById("chg-pop").getBoundingClientRect(), m = document.querySelector("#pages .chg-line.active, #pages .chg-ins").getBoundingClientRect(); return [p.top + 19 - m.bottom, p.left - m.right].map(Math.round); })()`);
+  check(Math.abs(beside[0]) < 30 && beside[1] > 0, "从别的页跳过来，修改的小窗也和改动的那一行同高", beside);
   await cdp.shot("16-change-on-page");
   const zoom0 = await cdp.text("#zoom-label");
   await cdp.key("c");
@@ -1075,7 +1160,9 @@ async function part3() {
   });
   await new Promise((r) => mock.listen(0, "127.0.0.1", r));
   try {
-    const picked = await cdp.find("stays stable");
+    const phrase = "the measured value"; // 普通 PDF 和修订稿里都没有断行的几个字
+    await cdp.waitFor(`document.body.dataset.view?.startsWith(document.body.dataset.build + "-")`, 60000, "恢复旧版本后的修订稿换上"); // 取好位置、正要拖选时换上，就选到旁边去了
+    const picked = await cdp.find(phrase);
     await cdp.drag(picked.start, picked.end);
     await cdp.waitFor(`!document.getElementById("composer").hidden`, 5000, "批注框");
     await cdp.click("#composer-translate");
@@ -1091,7 +1178,7 @@ async function part3() {
     await cdp.click('#tr-form button[type="submit"]');
     await cdp.waitFor(`document.querySelector("#composer-tr .spinner")`, 5000, "正在翻译");
     await cdp.waitFor(`document.querySelector(".tr-text")?.textContent.includes("第 1 次译文")`, 10000, "译文");
-    check(asked2[0].auth === "Bearer sk-smoke" && asked2[0].body.messages[0].content.includes("stays stable"), "保存后接着翻译，只发送选中的文字", asked2[0].body.messages[0].content.slice(-80));
+    check(asked2[0].auth === "Bearer sk-smoke" && asked2[0].body.messages[0].content.includes(phrase), "保存后接着翻译，只发送选中的文字", asked2[0].body.messages[0].content.slice(-80));
     await cdp.shot("21-translated");
     await cdp.click("#composer-translate");
     check(asked2.length === 1, "同一段文字不重复请求");
@@ -1116,7 +1203,7 @@ async function part3() {
     await cdp.click("#composer .tr-open");
     await cdp.waitFor(`document.querySelector("#ft-list .ft-p.active > .ft-t")?.textContent.includes("次译文")`, 15000, "在译文页看");
     const placed = await cdp.eval(`(() => { const p = document.querySelector("#ft-list .ft-p.active"); return { own: p.querySelector(".ft-o").textContent.includes("synthetic fixture"), pick: document.querySelector("#ft-list .ft-pick")?.textContent || "" }; })()`);
-    check(placed.own && placed.pick.includes("stays stable") && placed.pick.includes("第 2 次译文"), "批注框里译的整段和零散几个字，都显示在右侧译文里", placed);
+    check(placed.own && placed.pick.includes(phrase) && placed.pick.includes("第 2 次译文"), "批注框里译的整段和零散几个字，都显示在右侧译文里", placed);
     await cdp.shot("21c-kept-translation");
     await cdp.click("#ft-list .ft-pick button");
     await cdp.waitFor(`!document.querySelector("#ft-list .ft-pick")`, 5000, "移除零散译文");
@@ -1129,9 +1216,9 @@ async function part3() {
     await cdp.waitFor(`document.querySelectorAll("#ft-list .ft-p").length > 5`, 15000, "全文分段");
     check(batches.length === 0, "打开译文页不会自己发送");
     await cdp.shot("22-fulltext-before");
-    const spot = await cdp.find("stays stable");
+    const spot = await cdp.find(phrase);
     await cdp.clickAt((spot.start[0] + spot.end[0]) / 2, spot.start[1]);
-    await cdp.waitFor(`document.querySelector(".ft-p.active .ft-s.on")?.textContent.includes("stays stable") && document.querySelector(".tr-mark.one")`, 5000, "PDF 上点一句");
+    await cdp.waitFor(`document.querySelector(".ft-p.active .ft-s.on")?.textContent.includes("${phrase}") && document.querySelector(".tr-mark.one")`, 5000, "PDF 上点一句");
     check(await cdp.eval(`document.getElementById("composer").hidden`), "在 PDF 上点一句：右侧选中同一句，原文里标出来");
     const gap = await cdp.eval(`Math.abs(document.querySelector(".tr-mark.one").getBoundingClientRect().top + 8 - ${spot.start[1]})`);
     check(gap < 14, "标出的是点的那一句，不是旁边相似的句子", gap);
@@ -1149,7 +1236,7 @@ async function part3() {
     check(tie.n === 2 && tie.bad.length === 0, "打开“译文”：只译了一句的连到这一句，批注框里译的整段连到那一段", tie);
     await cdp.shot("22c2-sentence-note");
     await cdp.click("#btn-tr");
-    check(await cdp.eval(`!document.querySelector(".tnote, .tr-spot")`), "关掉“译文”，页边的译文收起");
+    check(await cdp.waitFor(`!document.querySelector(".tnote, .tr-spot")`, 1500, "收起译文").catch(() => false), "关掉“译文”，页边的译文收起");
     await cdp.eval(`document.querySelector(".ft-s.on").click()`);
     await cdp.eval(`[...document.querySelectorAll(".ft-act button")].find((b) => b.textContent === "译整段").click()`);
     await cdp.waitFor(`[...document.querySelectorAll(".ft-act button")].some((b) => b.textContent === "重译整段")`, 8000, "一段的译文");
@@ -1191,7 +1278,7 @@ async function part3() {
     await sleep(700);
     const ties = await cdp.eval(NOTE_TIES);
     check(ties.n > 5 && ties.bad.length === 0, "右侧收起时，每段译文在页边有一张便签，引线的起点在对应的段落上", ties);
-    const starts = await cdp.eval(`[...document.querySelectorAll(".leader.tnote")].map((l) => Math.round(l.closest("svg").getBoundingClientRect().top + Number(l.getAttribute("points").split(" ")[0].split(",")[1])))`);
+    const starts = await cdp.eval(`[...document.querySelectorAll(".leader.tnote")].map((l) => Math.round(l.closest("svg").getBoundingClientRect().top + (${LEAD})(l)[0][1]))`);
     check(new Set(starts).size === starts.length, "特别长的一段分成几份时，每份连到自己的那几行", starts);
     const stack = await cdp.eval(`[...document.querySelectorAll(".margin")].every((m) => { const r = [...m.querySelectorAll(".balloon")].map((n) => n.getBoundingClientRect()).sort((a, b) => a.top - b.top); return r.every((x, i) => !i || x.top >= r[i - 1].bottom - 0.5); })`);
     check(stack, "译文和批注的便签互不重叠");
@@ -1213,6 +1300,8 @@ async function part3() {
     const bar = await cdp.eval(`(() => { const r = document.querySelector("#pages .chg-bar").getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })()`);
     await cdp.clickAt(...bar);
     await cdp.waitFor(`!document.getElementById("chg-pop").hidden`, 5000, "点竖线看修改");
+    await sleep(450); // 便签滑到新的位置
+    check(await cdp.eval(`(() => { const p = document.getElementById("chg-pop").getBoundingClientRect(); return !document.querySelector(".balloon.tnote.active") && [...document.querySelectorAll(".margin .balloon")].every((n) => { const r = n.getBoundingClientRect(); return r.right <= p.left || r.left >= p.right || r.bottom <= p.top || r.top >= p.bottom; }); })()`), "看修改时，展开的译文收起，便签都给小窗让开");
     await cdp.shot("24e-bar-change");
     await cdp.key("Escape");
     await cdp.clickAt(fixed.start[0] + 8, fixed.start[1]);
@@ -1222,6 +1311,7 @@ async function part3() {
     const seen = `document.querySelectorAll("#pages .hl, .balloon:not(.tnote)").length`;
     const before = await cdp.eval(seen), listed = await cdp.eval(`document.querySelectorAll("#comment-list .item").length`);
     await cdp.click("#btn-notes");
+    await cdp.waitFor(`${seen} === 0`, 1500, "收起批注").catch(() => {});
     check(before > 0 && await cdp.eval(seen) === 0 && await cdp.eval(`document.querySelectorAll("#comment-list .item").length`) === listed, "关掉“批注”：页面上不再显示，右侧列表还在", { before, listed });
     await cdp.eval(`location.reload()`);
     await cdp.waitFor(`document.readyState === "complete" && document.querySelectorAll(".balloon.tnote").length > 5`, 30000, "重新打开");
@@ -1234,7 +1324,7 @@ async function part3() {
     await cdp.waitFor(`document.querySelector(".margin.left .tnote") && document.querySelector(".margin:not(.left) .tnote")`, 60000, "双栏稿的译文便签");
     await sleep(1500);
     const two = await cdp.eval(NOTE_TIES);
-    const sides = await cdp.eval(`[...document.querySelectorAll(".leader.tnote")].every((l) => { const p = l.getAttribute("points").split(" ").map((q) => Number(q.split(",")[0])), left = !!document.querySelector('.margin.left [data-id="' + l.dataset.id + '"]'); return left === p[2] < p[0]; })`);
+    const sides = await cdp.eval(`[...document.querySelectorAll(".leader.tnote")].every((l) => { const p = (${LEAD})(l).map(([x]) => x), left = !!document.querySelector('.margin.left [data-id="' + l.dataset.id + '"]'); return left === p[2] < p[0]; })`);
     check(two.n > 2 && two.bad.length === 0 && sides, "双栏稿：左栏的译文放左页边，右栏的放右页边，引线都连到原文", { two, sides });
     await cdp.shot("24d-two-columns");
     await cdp.click("#btn-tr");
@@ -1242,11 +1332,13 @@ async function part3() {
   noErrors();
 }
 
+/** 引线经过的点。 */
+const LEAD = `(l) => l.getAttribute("d").match(/-?[\\d.]+,-?[\\d.]+/g).map((q) => q.split(",").map(Number))`;
 /** 每张译文便签的引线起点，应落在它标出的原文边上。 */
 const NOTE_TIES = `(() => {
   const bad = [], lines = [...document.querySelectorAll(".leader.tnote")];
   for (const l of lines) {
-    const [x, y] = l.getAttribute("points").split(" ")[0].split(",").map(Number), s = l.closest("svg").getBoundingClientRect();
+    const [x, y] = (${LEAD})(l)[0], s = l.closest("svg").getBoundingClientRect();
     const near = [...document.querySelectorAll('.tr-spot[data-id="' + l.dataset.id + '"]')].some((n) => { const r = n.getBoundingClientRect(); return Math.min(Math.abs(s.left + x - r.right), Math.abs(s.left + x - r.left)) < 10 && s.top + y > r.top && s.top + y < r.bottom + 4; });
     if (!near || !document.querySelector('.balloon[data-id="' + l.dataset.id + '"]')) bad.push(l.dataset.id);
   }

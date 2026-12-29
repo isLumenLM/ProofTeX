@@ -10,18 +10,22 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
+import sqlite3
 import time
 import zipfile
 from pathlib import Path, PurePosixPath
 
+from prooftex.db import connect, get_blob, now
 from prooftex.errors import ProofTeXError
-from prooftex.paths import app_home
+from prooftex.paths import app_home, project_data_dir
 
 MAX_SCAN_FILES = 2000
 MAX_TEX_BYTES = 2 << 20
 ZIP_MAX_FILES = 5000
 ZIP_MAX_BYTES = 500 << 20
-SKIP_DIRS = {".git", ".svn", ".hg", "node_modules", "__pycache__", ".prooftex-build"}
+OURS = "prooftex-rev"  # 排修订稿时改写过的源文件（见 markup.py），在编译输出目录里：不是作者的稿件
+SKIP_DIRS = {".git", ".svn", ".hg", "node_modules", "__pycache__", ".prooftex-build", OURS}
 PREFERRED = ("main.tex", "paper.tex", "manuscript.tex", "ms.tex", "thesis.tex", "article.tex", "root.tex")
 OUT_DIR_DEFAULT = "build"
 OUT_DIR_FALLBACK = ".prooftex-build"
@@ -189,20 +193,31 @@ def choose_out_dir(root: Path) -> str:
     if not d.exists():
         return OUT_DIR_DEFAULT
     for p in d.rglob("*"):
-        if p.is_file() and not any(p.name.endswith(s) for s in GENERATED):
+        if p.is_file() and OURS not in p.parts and not any(p.name.endswith(s) for s in GENERATED):
             return OUT_DIR_FALLBACK
     return OUT_DIR_DEFAULT
 
 
 def open_project(path: str | os.PathLike, main: str | None = None, engine: str | None = None,
-                 extra_paths: list[str] | None = None) -> dict:
-    """打开稿件文件夹：首次打开时自动识别并保存配置；返回项目信息与识别结果。"""
+                 extra_paths: list[str] | None = None, fresh: bool = False) -> dict:
+    """打开稿件文件夹：首次打开时自动识别并保存配置；返回项目信息与识别结果。
+
+    改名或挪了位置的，接上原来的批注；fresh：一定是新的，不去找。
+    """
     from prooftex.service import Project  # 避免循环导入
 
     p = Project(path)
     try:
         configured = p._meta("main") is not None
         det = None
+        moved = None if configured or fresh else _moved_from(p.root)
+        if moved:
+            p.conn.close()
+            _adopt(moved[0], p.root)
+            forget(moved[1])
+            p = Project(path)
+            configured = (p.root / p.config().main).is_file()
+            p.set_extra_paths([e for e in dict.fromkeys([*p.extra_paths(), *external_refs(p.root)]) if (p.root / e).exists()])
         if not configured or main or engine:
             det = detect(p.root)
             p.init(main=main or (None if configured else det["main"]),
@@ -214,9 +229,60 @@ def open_project(path: str | os.PathLike, main: str | None = None, engine: str |
             p.set_extra_paths(det["external"])  # 首次打开：自动加入稿件引用的文件夹外路径，可在“稿件”对话框中修改
         info = p.info()
         remember(p.root)
-        return {"project": info, "detected": det, "configured_before": configured}
+        return {"project": info, "detected": det, "configured_before": configured, "moved_from": moved and moved[1]}
     finally:
         p.conn.close()
+
+
+def _moved_from(root: Path) -> tuple[Path, str] | None:
+    """第一次打开的文件夹，是不是改了名、挪了位置或换了电脑的稿件：原来的文件夹已经不在，它上次编译时的正文又大半在这里。
+
+    返回（数据目录，原来的路径）。
+    """
+    def lines(text: str) -> set[str]:
+        return {s for x in text.splitlines() if len(s := x.strip()) >= 20}
+
+    here = set().union(*(lines(_read(f)) for f in _tex_files(root)))
+    best, found = (0.6, 0.0), None
+    for f in (app_home() / "projects").glob("*/prooftex.db"):
+        try:
+            conn = connect(f)
+        except sqlite3.Error:
+            continue
+        try:
+            old = conn.execute("SELECT value FROM meta WHERE key = 'root'").fetchone()
+            if not old or Path(old[0]).is_dir():
+                continue
+            b = conn.execute("SELECT file_hashes FROM builds WHERE status = 'ok' ORDER BY id DESC LIMIT 1").fetchone()
+            tex = [h for r, h in json.loads(b[0] or "{}").items() if h and r.endswith(".tex")] if b else []
+            was = set().union(*(lines((get_blob(conn, h) or b"").decode("utf-8", "replace")) for h in tex))
+            touched = conn.execute("SELECT MAX(at) FROM events").fetchone()[0] or 0.0
+        except sqlite3.Error:
+            continue
+        finally:
+            conn.close()
+        like = (round(len(was & here) / len(was), 1) if was else 0.0, touched)  # 一样像的，取最近用过的：可能不止一次改名
+        if like >= best:
+            best, found = like, (f.parent, old[0])
+    return found
+
+
+def _adopt(src: Path, root: Path) -> None:
+    """把原来的批注、进度、译文和编译快照复制过来。原来的那份留着：文件夹也可能只是在没接上的移动硬盘里。"""
+    dst = project_data_dir(root)
+    for f in src.iterdir():
+        if f.is_dir():
+            shutil.copytree(f, dst / f.name, dirs_exist_ok=True)
+        elif not f.name.startswith("prooftex.db") and f.suffix != ".lock":
+            shutil.copyfile(f, dst / f.name)
+    a, b = connect(src / "prooftex.db"), connect(dst / "prooftex.db")
+    try:
+        a.backup(b)
+        b.execute("UPDATE meta SET value = ? WHERE key = 'root'", (str(root),))
+        b.execute("INSERT INTO events(at, actor, action) VALUES (?, 'system', 'moved')", (now(),))
+    finally:
+        a.close()
+        b.close()
 
 
 # ---------- zip ----------

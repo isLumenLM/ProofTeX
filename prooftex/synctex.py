@@ -6,7 +6,9 @@ SyncTeX 只精确到源码行（列号通常为 -1），结果只作为候选，
 from __future__ import annotations
 
 import gzip
+import os
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -96,10 +98,15 @@ def _frame(page: Page) -> tuple[set[int], set[int]]:
     return boxes, {id(x) for x in page.leaves if (x.tag, x.line) == key and x.hbox is not None and id(x.hbox) in boxes}
 
 
+def _fold(name: str) -> str:
+    """只用来排除：大小写、组合字符的写法不同的，也算同名。"""
+    return unicodedata.normalize("NFC", name).casefold()
+
+
 def pieces(rects: list, gap: float = 40.0) -> list[list[float]]:
     """公式的各行合成外框。跨栏的公式分在两栏里，各成一框，不能并成盖住整页的一个。"""
     groups: list[list] = []
-    for r in rects:
+    for r in [r for r in rects if r[2] - r[0] > 0.5 or r[3] - r[1] > 0.5] or rects:  # 标签、超链接的锚点只是一个点，不算公式的一块
         # 同一行的（公式和它的编号），或同一栏里上下挨着的
         near = [g for g in groups if any((dy := min(r[3], q[3]) - max(r[1], q[1])) > 0 or dy > -gap and min(r[2], q[2]) > max(r[0], q[0]) for q in g)]
         groups = [g for g in groups if g not in near] + [[r, *(q for g in near for q in g)]]
@@ -248,14 +255,17 @@ class SyncTeX:
         """
         root = root.resolve()
         self.rel = {}
+        here = {_fold(x) for x in os.listdir(root)} | {".."}
         for tag, raw in self.inputs.items():
             parts = [p for p in raw.replace("\\", "/").split("/") if p not in ("", ".")]
-            for i in range(len(parts)):
+            for i, first in enumerate(parts):
+                if _fold(first) not in here:  # 绝大多数是宏包：开头这一段就不在稿件目录里，不用去问磁盘（Windows 上一次要 1 毫秒）
+                    continue
                 cand = "/".join(parts[i:])
-                if ":" in cand:
+                if ":" in cand or not (root / cand).is_file():
                     continue
                 full = (root / cand).resolve()
-                if full.is_file() and full.is_relative_to(root):
+                if full.is_relative_to(root):
                     rel = full.relative_to(root).as_posix()
                     generated = Path(rel).suffix.lower() in GENERATED_SUFFIXES or any(
                         rel == d or rel.startswith(d.rstrip("/") + "/") for d in exclude_dirs

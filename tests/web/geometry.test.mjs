@@ -8,8 +8,7 @@ test("屏幕坐标与 PDF 坐标互逆", () => {
   const r = clientRectToPdf({ left: 100 + 126 * 1.4, top: 50 + 637 * 1.4, right: 100 + 470 * 1.4, bottom: 50 + 647 * 1.4 },
     page, 1.4, [612, 792]);
   assert.deepEqual(r, [126, 637, 470, 647]);
-  const css = pdfRectToCss(r, 1.4);
-  assert.ok(Math.abs(css.left - 176.4) < 1e-9 && Math.abs(css.height - 14) < 1e-9);
+  assert.deepEqual(pdfRectToCss(r), { left: "calc(126 * var(--s))", top: "calc(637 * var(--s))", width: "calc(344 * var(--s))", height: "calc(10 * var(--s))" });
 });
 
 test("超出页面的部分被截断", () => {

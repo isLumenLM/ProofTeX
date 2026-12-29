@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import pickle
 import re
 import threading
 
@@ -16,6 +17,7 @@ from prooftex.synctex import pieces
 
 _lock = threading.Lock()
 _match_cache: dict[tuple, bool] = {}
+_hunk_cache: dict[tuple, bytes] = {}
 
 
 def build_sources(p, build) -> dict[str, bytes]:
@@ -145,12 +147,26 @@ def compare(p, build_id: int | None, base: str) -> dict:
     sha = next((c["sha"] for c in commits if c["sha"].startswith(base) or c["short"] == base), None) if base else None
     if sha is None:
         raise ProofTeXError("bad_version", f"找不到版本：{base}")
-    sources = build_sources(p, b)
-    hunks = vcs.compare(p.root, sha, sources, extra)
-    _positions(p, b, hunks)
-    kinds.annotate(p.config().main, sources, hunks)
     idx = [c["sha"] for c in commits].index(sha)
-    return {"build_id": b["id"], "base": by_sha[sha], "hunks": hunks, "between": commits[:idx]}
+    return {"build_id": b["id"], "base": by_sha[sha], "hunks": _hunks(p, b, sha, extra), "between": commits[:idx]}
+
+
+def _hunks(p, b, sha: str, extra) -> list[dict]:
+    """这次编译相对某个版本改了哪里。两边的内容都不会再变，算过就记下来：排修订稿、保留、撤回时都要用。"""
+    key = (str(p.root), b["id"], b["finished_at"], sha, tuple(extra))
+    with _lock:
+        known = _hunk_cache.get(key)
+    if known is None:
+        sources = build_sources(p, b)
+        hunks = vcs.compare(p.root, sha, sources, extra)
+        _positions(p, b, hunks)
+        kinds.annotate(p.config().main, sources, hunks)
+        known = pickle.dumps(hunks)
+        with _lock:
+            _hunk_cache[key] = known
+            for k in list(_hunk_cache)[:-8]:
+                del _hunk_cache[k]
+    return pickle.loads(known)
 
 
 def between(p, base: str, head: str) -> dict:
@@ -160,7 +176,7 @@ def between(p, base: str, head: str) -> dict:
     for sha in (base, head):
         if sha not in commits:
             raise ProofTeXError("bad_version", f"找不到版本：{sha}")
-    files = {f: vcs.show(p.root, head, f) for f in vcs.files_at(p.root, head, extra) if f.lower().endswith(vcs.TEXT_EXT)}
+    files = vcs.load(p.root, head, [f for f in vcs.files_at(p.root, head, extra) if f.lower().endswith(vcs.TEXT_EXT)])
     return {"base": commits[base], "head": commits[head], "hunks": vcs.compare(p.root, base, files, extra, whole=True)}
 
 

@@ -41,6 +41,42 @@ class SyncTeXTest(unittest.TestCase):
         with mock.patch.object(self.st, "_boxes", boxes):
             self.assertEqual(self.st.forward(rel, line), want)
 
+    def test_inputs_are_found_by_their_longest_real_tail(self):
+        """先看开头一段在不在稿件目录里，只是为了少问磁盘：结果和逐个去问一样。"""
+        tmp = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        root = tmp / "paper"
+        for rel in ("main.tex", "sections/intro.tex", "sections/sections/deep.tex", "图表/表 1.tex", "build/main.tex", "build/x.aux", "style.sty"):
+            f = root / rel
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text("x", encoding="utf-8")
+        (tmp / "shared").mkdir()
+        (tmp / "shared" / "macros.tex").write_text("x", encoding="utf-8")
+        raw = ["C:/texlive/2026/texmf-dist/tex/latex/base/article.cls", "/usr/share/texmf/tex/latex/base/size10.clo", "D:\\work\\paper\\main.tex", "./main.tex",
+               "/other/machine/sections/intro.tex", "/a/sections/sections/deep.tex", "/a/图表/表 1.tex", "/a/build/main.tex", "/a/build/x.aux", "/tex/style.sty",
+               "/a/paper/../shared/macros.tex", "../paper/main.tex", "/a/sections/../main.tex", "/a/sections/none.tex", "sections", ""]
+        st = SyncTeX(dict(enumerate(raw)), {})
+
+        def slowly():
+            got = {}
+            for tag, path in st.inputs.items():
+                parts = [p for p in path.replace("\\", "/").split("/") if p not in ("", ".")]
+                for i in range(len(parts)):
+                    cand = "/".join(parts[i:])
+                    full = (root / cand).resolve()
+                    if ":" not in cand and full.is_file() and full.is_relative_to(root):
+                        rel = full.relative_to(root).as_posix()
+                        if not rel.startswith("build/") and not rel.endswith(".aux"):
+                            got[tag] = rel
+                        break
+            return got
+
+        self.assertEqual(st.map_inputs(root, ("build",)), slowly())
+        self.assertEqual({raw[t]: r for t, r in st.rel.items()}, {
+            "D:\\work\\paper\\main.tex": "main.tex", "./main.tex": "main.tex", "/other/machine/sections/intro.tex": "sections/intro.tex",
+            "/a/sections/sections/deep.tex": "sections/sections/deep.tex", "/a/图表/表 1.tex": "图表/表 1.tex", "/tex/style.sty": "style.sty",
+            "../paper/main.tex": "main.tex", "/a/sections/../main.tex": "main.tex"})
+
     def test_reverse(self):
         cases = [(644, "sections/method.tex", 15), (627, "sections/method.tex", 12),
                  (439, "sections/intro.tex", 8), (667, "sections/method.tex", 16)]
@@ -65,6 +101,7 @@ class FormulaBoxTest(unittest.TestCase):
     def test_pieces(self):
         self.assertEqual(pieces([[171, 292, 202, 310], [288, 295, 301, 305]]), [[171, 292, 301, 310]])  # 公式和编号
         self.assertEqual(pieces([[72, 600, 300, 612], [72, 620, 300, 632], [320, 72, 540, 84]]), [[72, 600, 300, 632], [320, 72, 540, 84]])  # 跨栏
+        self.assertEqual(pieces([[171, 292, 202, 310], [180, 300, 180, 300], [288, 295, 301, 305]]), [[171, 292, 301, 310]])  # 公式里的 \label 是一个点
 
     @unittest.skipUnless(shutil.which("pdflatex"), "需要 TeX")
     def test_page_break_next_to_formula(self):

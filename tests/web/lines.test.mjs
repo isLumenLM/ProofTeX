@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { closest, findSentence, groupLines, linkLines, nearestBox, paragraphs, sentenceAt, sentences, sentenceEnds } from "../../prooftex/web/lines.js";
+import { closest, findSentence, groupLines, linkLines, nearestBox, paragraphs, sentenceAt, sentences, sentenceEnds, twoColumns } from "../../prooftex/web/lines.js";
 
 const row = (text, y, x0 = 72, x1 = 300, h = 10) => ({ x0, y0: y, x1, y1: y + h, text });
 const cut = (t) => { let a = 0; return sentenceEnds(t).map((e) => { const s = t.slice(a, e).trim(); a = e; return s; }); };
@@ -157,6 +157,13 @@ test("单栏页面上有大表：不当成双栏；表题、表下说明取完�
   assert.deepEqual(paragraphs(lines, () => "table").map((p) => p.text), [
     "Table 2 Scores of all systems on the three benchmarks, reported in percentage under one sealed evaluation.",
     "Note: R abbreviates Recall. The score uses exponent = 0.50; macro is unweighted here per concept, and bold marks the best."]);
+});
+
+test("认出双栏稿：两栏各有不少行才算", () => {
+  const left = Array.from({ length: 20 }, (_, i) => row(`Left column text number ${i} goes here now`, 60 + i * 12, 50, 290)), right = Array.from({ length: 20 }, (_, i) => row(`Right column text number ${i} goes here now`, 60 + i * 12, 310, 550));
+  assert.ok(twoColumns(groupLines([...left, ...right], 612)));
+  assert.ok(!twoColumns(groupLines(left.map((r) => ({ ...r, x1: 550 })), 612)));
+  assert.ok(!twoColumns([]));
 });
 
 test("行首的加粗符号和行尾先成行、中间后补：仍是一行；页脚分两截时都去掉", () => {

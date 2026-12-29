@@ -144,6 +144,44 @@ def parse_errors(output: str) -> list[dict]:
     return out[:5]
 
 
+_TOC = re.compile(r"\\contentsline\s*\{(part|chapter|(?:sub){0,2}section)\}\s*\{|\\@input\s*\{([^{}]+)\}")
+
+
+def _group(s: str, i: int) -> tuple[str, int]:
+    """从 i 开始（左括号之后）到配对的右括号：内容，和右括号之后的位置。"""
+    a, depth = i, 1
+    while i < len(s) and depth:
+        if s[i] == "\\":
+            i += 1
+        else:
+            depth += {"{": 1, "}": -1}.get(s[i], 0)
+        i += 1
+    return s[a:i - 1], i
+
+
+def section_numbers(out: Path, stem: str) -> list[list[str]]:
+    """排版出来的章节编号：[[命令, 编号, 标题]]，按在论文里的先后；没有编号的为空。取自 .aux 里写给目录的那几行，稿件里没有目录也有。"""
+    rows, seen = [], set()
+
+    def walk(name: str) -> None:
+        f = out / name
+        if f in seen or not f.is_file():
+            return
+        seen.add(f)
+        s = f.read_bytes().decode("utf-8", "replace")
+        for m in _TOC.finditer(s):
+            if m[2]:
+                walk(m[2])
+                continue
+            text, no = _group(s, m.end())[0], ""
+            if num := re.match(r"\s*\\numberline\s*\{", text):
+                no, end = _group(text, num.end())
+                text = text[end:]
+            rows.append([m[1], " ".join(re.sub(r"\\[A-Za-z@]+\*?|[{}$~]", " ", no).split()), text])
+    walk(f"{stem}.aux")
+    return rows
+
+
 def parse_undefined(log: str) -> list[dict]:
     """最终日志中的未定义引用：[{kind: citation|reference, key}]。日志按 79 列折行，先接回。"""
     joined = re.sub(r"(?<=[^\n]{79})\n", "", log.replace("\r\n", "\n"))

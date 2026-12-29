@@ -1,6 +1,8 @@
 // 界面通用函数：请求、建元素、确认框、提示条、时间。
 const meta = (doc, name) => doc.querySelector(`meta[name="prooftex-${name}"]`)?.content;
 export let TOKEN = meta(document, "token");
+/** 界面更新了，后台还是旧程序在跑（旧程序不认识这个标记，会原样留着）：提醒重新启动。 */
+export const showStale = (doc = document) => { document.getElementById("stale").hidden = !meta(doc, "stale"); };
 
 // 服务重新启动后令牌会变：换上新的接着用，正在写的内容不丢。界面文件也变了时返回 false，需要刷新页面。
 async function renew() {
@@ -8,6 +10,7 @@ async function renew() {
     const doc = new DOMParser().parseFromString(await (await fetch("/", { cache: "no-store" })).text(), "text/html");
     if (!meta(doc, "token") || meta(doc, "ui") !== meta(document, "ui")) return false;
     TOKEN = meta(doc, "token");
+    showStale(doc);
     return true;
   } catch { return false; }
 }
@@ -44,7 +47,7 @@ export async function request(path, opts, retried = false) {
   if (!data.ok) {
     // 页面每次都读最新的文件，后台要重新启动才会更新：接口不存在就是更新后还没有重新启动
     if (res.status === 404 && data.error?.code === "not_found" && data.error.message === "不存在") {
-      throw Object.assign(new Error("ProofTeX 更新后还没有重新启动。请重新运行启动脚本，再刷新页面。"), { code: "outdated" });
+      throw Object.assign(new Error("ProofTeX 更新后还没有重新启动。再运行一次启动脚本就好。"), { code: "outdated" });
     }
     throw Object.assign(new Error(data.error?.message || "请求失败"),
       { code: res.status === 401 ? "expired" : data.error?.code, details: data.error || {} });
@@ -65,14 +68,37 @@ export function el(tag, attrs = {}, ...children) {
   return node;
 }
 
-export function icon(name) {
+const uids = new WeakMap();
+let lastUid = 0;
+/** 同一个对象总是同一个编号。 */
+export const uid = (x) => { if (!uids.has(x)) uids.set(x, ++lastUid); return uids.get(x); };
+
+/** 把列表换成新的样子：没变的卡片原样留着，只换变了的，选中的文字、正在写的字和滚动的位置都不受影响。
+ *  cards：[{ sig, make }]，sig 写明这张卡片里会变的一切，make 画出它。 */
+export function fill(list, cards) {
+  const had = new Map([...list.children].map((n) => [n.sig, n]));
+  const next = cards.map(({ sig, make }) => had.get(sig) || Object.assign(make(), { sig })), stay = new Set(next);
+  for (const n of [...list.children]) if (!stay.has(n)) n.remove();
+  next.forEach((n, i) => { if (list.children[i] !== n) list.insertBefore(n, list.children[i] || null); });
+}
+
+/** 分了段的文字：段间隔开半行，不空出一整行。 */
+export const prose = (text) => (text || "").trim().split(/\n\s*\n/).flatMap((t, i) => (i ? [el("span", { class: "brk" }), t] : [t]));
+
+/** 等它的动画放完再拿掉；所在的地方没有显示、关了动画时，马上拿掉。 */
+export const vanish = (node) => Promise.allSettled(node.getAnimations().map((a) => a.finished)).then(() => node.remove());
+
+function glyph(cls, id) {
   const ns = "http://www.w3.org/2000/svg";
   const svg = document.createElementNS(ns, "svg"), use = document.createElementNS(ns, "use");
-  svg.classList.add("i");
-  use.setAttribute("href", `#i-${name}`);
+  svg.classList.add(cls);
+  use.setAttribute("href", `#${id}`);
   svg.append(use);
   return svg;
 }
+export const icon = (name) => glyph("i", `i-${name}`);
+/** 朱印：只盖在定稿和校完的地方。 */
+export const seal = (name) => glyph("seal", `seal-${name}`);
 
 export function fmtTime(t) {
   if (!t) return "";
@@ -100,7 +126,7 @@ export function ask(title, body, ok, danger = false) {
   return new Promise((r) => d.addEventListener("close", () => r(d.returnValue === "yes"), { once: true }));
 }
 
-let toastTimer = null;
+let toastTimer = null, toastLasts = 0;
 /** 提示条上“撤销”做什么；为空时撤销上一次源码改动。 */
 export const undoing = { run: null };
 export function toast(msg, { undo = false, bad = false } = {}) {
@@ -115,9 +141,12 @@ export function toast(msg, { undo = false, bad = false } = {}) {
     return r.width && r.left < t.right && r.right > t.left && r.top < t.bottom && r.bottom > t.top;
   });
   $("toast").classList.toggle("left", busy);
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { $("toast").hidden = true; }, undo || bad ? 12000 : 4000);
+  toastLasts = undo || bad ? 12000 : 4000;
+  countDown(toastLasts);
 }
+const countDown = (ms) => { clearTimeout(toastTimer); toastTimer = setTimeout(hideToast, ms); };
+$("toast").addEventListener("pointerenter", () => clearTimeout(toastTimer)); // 正要去点“撤销”，不能刚好这时消失
+$("toast").addEventListener("pointerleave", () => countDown(Math.min(toastLasts, 4000)));
 export const fail = (e) => toast(e.message, { bad: true });
 export const hideToast = () => { $("toast").hidden = true; };
 

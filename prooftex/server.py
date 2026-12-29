@@ -47,6 +47,7 @@ mimetypes.add_type("text/javascript", ".mjs")
 mimetypes.add_type("text/javascript", ".js")
 mimetypes.add_type("application/wasm", ".wasm")
 mimetypes.add_type("image/svg+xml", ".svg")
+mimetypes.add_type("font/woff2", ".woff2")
 
 _ROUTE_ACTION = re.compile(r"^/api/comments/(C\d{3,})/(reply|resolve|reopen|edit|delete|respond|place)$")
 
@@ -66,8 +67,8 @@ class App:
         return self._locks.setdefault(self.project_path or "", threading.Lock())
 
     def switch(self, path: str, main: str | None = None, engine: str | None = None,
-               extra_paths: list[str] | None = None) -> dict:
-        res = importer.open_project(path, main, engine, extra_paths)  # 校验目录、首次打开时识别主文件和引擎
+               extra_paths: list[str] | None = None, fresh: bool = False) -> dict:
+        res = importer.open_project(path, main, engine, extra_paths, fresh)  # 校验目录、首次打开时识别主文件和引擎
         self.project_path = res["project"]["root"]
         return res
 
@@ -97,8 +98,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Security-Policy", CSP)
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
-        self.send_header("Cache-Control", "no-store")
-        for k, v in (extra or {}).items():
+        for k, v in {"Cache-Control": "no-store", **(extra or {})}.items():
             self.send_header(k, v)
         self.end_headers()
         if self.command != "HEAD":
@@ -165,6 +165,7 @@ class Handler(BaseHTTPRequestHandler):
     def _index(self) -> None:
         html = (WEB / "index.html").read_text(encoding="utf-8")
         html = html.replace("__PROOFTEX_TOKEN__", self.app.token).replace("__PROOFTEX_UI__", ui_stamp())
+        html = html.replace("__PROOFTEX_STALE__", "" if code_stamp() == RUNNING else "1")
         self._send(HTTPStatus.OK, html.encode("utf-8"), "text/html; charset=utf-8")
 
     def _static(self, rel: str) -> None:
@@ -172,7 +173,7 @@ class Handler(BaseHTTPRequestHandler):
         if not target.is_relative_to(WEB) or not target.is_file() or target.name == "index.html":
             return self._error(HTTPStatus.NOT_FOUND, "not_found", "不存在")
         ctype = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
-        self._send(HTTPStatus.OK, target.read_bytes(), ctype)
+        self._send(HTTPStatus.OK, target.read_bytes(), ctype, {"Cache-Control": "max-age=3600"} if target.suffix == ".woff2" else None)  # 字体很少变，不必每次重读
 
     def _locked(self, fn):
         lock = self.app.build_lock
@@ -197,7 +198,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(HTTPStatus.OK, {"ok": True, **browse((parse_qs(urlsplit(self.path).query).get("path") or [""])[0])})
         if method == "POST" and path == "/api/projects/sample":
             self._body()
-            return self._json(HTTPStatus.OK, {"ok": True, **self.app.switch(str(copy_sample()))})
+            return self._json(HTTPStatus.OK, {"ok": True, **self.app.switch(str(copy_sample()), fresh=True)})
         if method == "POST" and path == "/api/projects/import-zip":
             q = parse_qs(urlsplit(self.path).query)
             name = (q.get("name") or ["稿件.zip"])[0]
@@ -380,6 +381,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._state(p, result=res)
         if method == "POST" and path == "/api/source/locate":
             b = self._body()
+            if near := b.get("near"):
+                return self._json(HTTPStatus.OK, {"ok": True, "source": edit.read_near(p, str(near["file"]), int(near["line"]))})
             obj = b.get("object")
             loc = ({k: obj[k] for k in ("file", "line_start", "line_end")} if obj else
                    p.locate(int(b["page"]), _rects(b), str(b.get("text") or ""), b.get("build"), b.get("view")))
@@ -414,9 +417,11 @@ class Handler(BaseHTTPRequestHandler):
                 c = p.add_comment_pdf(int(b["page"]), _rects(b), str(b["body"]), str(b.get("text") or ""), b.get("build"),
                                       b.get("view"))
             return self._state(p, comment=c)
-        if method == "POST" and path == "/api/comments/resolve-all":
-            self._body()
-            p.resolve_all(bool(b.get("handled")))
+        if method == "POST" and path == "/api/comments/resolve":
+            p.resolve_many(_ids(self._body().get("ids")) or [])
+            return self._state(p)
+        if method == "POST" and path == "/api/comments/undo":
+            p.undo_close(_ids(self._body().get("ids")) or [])
             return self._state(p)
         m = _ROUTE_ACTION.match(path)
         if method == "POST" and m:
@@ -488,6 +493,17 @@ def ui_stamp() -> str:
     for f in sorted(x for x in WEB.iterdir() if x.is_file()):
         h.update(f.name.encode() + b"\0" + f.read_bytes())
     return h.hexdigest()[:16]
+
+
+def code_stamp() -> str:
+    """后台程序的版本。和启动时的不一样，就是更新后还没有重新启动，页面会提醒。"""
+    h = hashlib.sha256()
+    for f in sorted(Path(__file__).parent.glob("*.py")):
+        h.update(f.name.encode() + b"\0" + f.read_bytes())
+    return h.hexdigest()[:16]
+
+
+RUNNING = code_stamp()
 
 
 def check_tools() -> list[dict]:

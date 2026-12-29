@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { mergeLineRects } from "../../prooftex/web/geometry.js";
-import { allMatches, restOnPage, squash } from "../../prooftex/web/text.js";
+import { allMatches, restOnPage, squash, withGaps } from "../../prooftex/web/text.js";
 
 test("查找忽略空白、换行和大小写，并能对应回原文位置", () => {
   const { text, map } = squash(["The Loss ", "is\n de", "fined"]);
@@ -9,6 +9,21 @@ test("查找忽略空白、换行和大小写，并能对应回原文位置", ()
   const [k] = allMatches(text, squash(["is defined"]).text);
   assert.deepEqual(map[k], [1, 0]);
   assert.deepEqual(map[k + 8], [2, 4]);
+});
+
+test("宽松比较：单词在行末断开的地方变了也找得到", () => {
+  const { text, map } = squash(["the clas-", "sifier is well\u2010tuned"], true);
+  assert.equal(text, "theclassifieriswelltuned");
+  assert.deepEqual(map[7], [1, 0]);
+  assert.equal(squash(["well-tuned"]).text, "well-tuned"); // 不宽松时照原样
+});
+
+test("修订稿里夹着删去的字：整句仍然找得到，取夹得最少的那处", () => {
+  const page = squash(["Run 1 shows clearly indicates that the value stays stable."]).text, want = squash(["Run 1 clearly indicates that the value stays stable."]).text;
+  assert.deepEqual(withGaps(page, want), [0, page.length]);
+  assert.equal(withGaps(page, "somethingelseentirely"), null);
+  const twice = `${want.slice(0, 20)}xx${want.slice(20)}${want.slice(0, 20)}yyyyyy${want.slice(20)}`;
+  assert.deepEqual(withGaps(twice, want), [0, want.length + 2]);
 });
 
 test("没有内容时不匹配；重复出现时全部找到", () => {

@@ -147,6 +147,8 @@ class Project:
         if ok and (out / f"{cfg.stem}.log").is_file():
             log = (out / f"{cfg.stem}.log").read_bytes().decode("utf-8", errors="replace")
             issues["undefined"] = bld.parse_undefined(log)
+        if ok:
+            issues["toc"] = bld.section_numbers(out, cfg.stem)
         fields = {"finished_at": now(), "command": command, "log_tail": output[-4000:],
                   "issues": json.dumps(issues, ensure_ascii=False)}
         if ok:
@@ -457,7 +459,7 @@ class Project:
         return out
 
     def outline(self, build_id: int, view: str | None = None) -> list[dict]:
-        """章节目录：源码中的 \\section 等命令，按在 PDF 中的先后排列。"""
+        """章节目录：源码中的 \\section 等命令，按在 PDF 中的先后排列。no 为排版出来的编号。"""
         b = self.conn.execute("SELECT * FROM builds WHERE id = ? AND status = 'ok'", (build_id,)).fetchone()
         if b is None:
             return []
@@ -468,9 +470,16 @@ class Project:
             for level, title, line in find_headings(get_blob(self.conn, h).decode("utf-8", errors="replace")):
                 hits = st.forward(rel, line, line)
                 if hits:
-                    out.append({"level": level, "title": title, "file": rel, "line": line, "page": hits[0]["page"],
+                    out.append({"level": level, "title": title, "file": rel, "line": line, "page": hits[0]["page"], "x": round(min(r[0] for r in hits[0]["rects"]), 1),
                                 "y": round(min(r[1] for r in hits[0]["rects"]), 1)})
-        return sorted(out, key=lambda x: (x["page"], x["y"]))
+        out.sort(key=lambda x: (x["page"], x["y"]))
+        cfg, toc = self.config(), json.loads(b["issues"] or "{}").get("toc")
+        if toc is None and b["id"] == self.latest_build()["id"]:  # 以前编译的：辅助文件还在，补记下来，下次编译失败时也有编号
+            toc = bld.section_numbers(self.root / cfg.out_dir, cfg.stem)
+            if toc:
+                with Tx(self.conn) as c:
+                    c.execute("UPDATE builds SET issues = ? WHERE id = ?", (json.dumps({**json.loads(b["issues"] or "{}"), "toc": toc}, ensure_ascii=False), b["id"]))
+        return _numbered(out, toc or [])
 
     def add_comment_object(self, page: int, bbox: list[float], body: str, file: str,
                            line_start: int, line_end: int, build_id: int | None = None,
@@ -727,23 +736,43 @@ class Project:
         with Tx(self.conn) as c:
             if self._comment(cid)["status"] == "in_progress":
                 raise ProofTeXError("bad_state", "AI 正在处理这条批注，请等它完成或先停止")
-            for t, col in (("replies", "comment_id"), ("submissions", "comment_id"), ("anchor_history", "comment_id"),
-                           ("anchors", "comment_id"), ("comments", "id")):
+            tables = (("comments", "id"), ("anchors", "comment_id"), ("replies", "comment_id"), ("submissions", "comment_id"), ("anchor_history", "comment_id"))
+            saved = {t: [dict(r) for r in c.execute(f"SELECT * FROM {t} WHERE {col} = ?", (cid,))] for t, col in tables}
+            for t, col in reversed(tables):
                 c.execute(f"DELETE FROM {t} WHERE {col} = ?", (cid,))
-            self._event("author", "delete_comment", cid, conn=c)
+            c.execute("UPDATE events SET payload = NULL WHERE action = 'delete_comment'")  # 只有最近删的一条可以撤销，更早的不留内容
+            self._event("author", "delete_comment", cid, conn=c, payload=saved)
 
-    def resolve_all(self, handled: bool = False) -> int:
-        """handled：只关闭 AI 已改好的。"""
-        rows = self.conn.execute("SELECT id FROM comments WHERE status " + ("= 'awaiting_review'" if handled else "!= 'resolved'")).fetchall()
-        for r in rows:
-            self.resolve(r["id"])
-        return len(rows)
+    def undo_close(self, ids: list[str]) -> None:
+        """撤销刚才的关闭、确认或删除：回到之前的状态，往来的内容也都在。"""
+        with Tx(self.conn) as c:
+            for cid in ids:
+                here = c.execute("SELECT status FROM comments WHERE id = ?", (cid,)).fetchone()
+                if here and here["status"] != "resolved":
+                    continue  # 已经重新打开了
+                ev = c.execute("SELECT payload FROM events WHERE comment_id = ? AND action = ? ORDER BY id DESC",
+                               (cid, "resolve" if here else "delete_comment")).fetchone()
+                was = json.loads(ev["payload"] or "{}") if ev else {}
+                if here:
+                    before = was.get("from", "pending")
+                    self._transition(c, cid, None, ("resolved",), "pending" if before == "in_progress" else before, "author", "undo_resolve")
+                    continue
+                if not was:
+                    raise ProofTeXError("comment_not_found", f"{cid} 已经删除，找不回来了")
+                for t, rows in was.items():
+                    for r in rows:
+                        c.execute(f"INSERT INTO {t}({', '.join(r)}) VALUES ({', '.join('?' * len(r))})", tuple(r.values()))
+                self._event("author", "undo_delete", cid, conn=c)
 
     def resolve(self, cid: str) -> dict:
-        with Tx(self.conn) as c:
-            self._transition(c, cid, None, ("pending", "in_progress", "awaiting_review", "needs_rework"),
-                             "resolved", "author", "resolve")
+        self.resolve_many([cid])
         return self.get_comment(cid)
+
+    def resolve_many(self, ids: list[str]) -> None:
+        with Tx(self.conn) as c:
+            for cid in ids:
+                self._transition(c, cid, None, ("pending", "in_progress", "awaiting_review", "needs_rework"),
+                                 "resolved", "author", "resolve")
 
     def reject(self, cid: str, reason: str) -> dict:
         with Tx(self.conn) as c:
@@ -909,6 +938,23 @@ def find_headings(content: str) -> list[tuple[int, str, int]]:
         title = " ".join(re.sub(r"\\[A-Za-z]+\*?|[{}$~]", " ", title).split())
         out.append((_LEVELS[m.group(1)], title or "（无标题）", text.count("\n", 0, m.start()) + 1))
     return out
+
+
+def _numbered(heads: list[dict], toc: list[list[str]]) -> list[dict]:
+    """给每个标题配上编号：两边都是论文里的先后，依次对，标题对得上才算；带星号的没有编号。"""
+    def plain(t: str) -> str:
+        return re.sub(r"\\[A-Za-z@]+\*?|[\W_]", "", t).lower()
+
+    def same(a: str, b: str) -> bool:
+        n = min(len(a), len(b), 24)
+        return bool(n) and a[:n] == b[:n]
+    at = 0
+    for h in heads:
+        h["no"], want = "", plain(h["title"])
+        k = next((k for k in range(at, len(toc)) if _LEVELS[toc[k][0]] == h["level"] and same(want, plain(toc[k][2]))), None)
+        if k is not None:
+            h["no"], at = toc[k][1], k + 1
+    return heads
 
 
 def _block_env(source: str | None) -> str:

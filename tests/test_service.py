@@ -55,6 +55,65 @@ class WorkflowTest(unittest.TestCase):
             p.submit("C001", 4, "中英文都改了")
             self.assertEqual(p.resolve("C001")["status"], "resolved")
 
+    def test_undo_brings_back_what_the_author_closed_or_deleted(self):
+        """解决、确认、删除都不先问，所以都要能撤销：状态、位置和往来原样回来。"""
+        with TempProject() as t:
+            p = Project(t.root)
+            t.fake_build(p)
+            a, b = add_target(p)["id"], add_dup(p)["id"]
+            p.reply(a, "已改为 both", "agent", "codex")
+            p.agent_result(b, "语气弱了一些", True)
+            before = [p.get_comment(x) for x in (a, b)]
+            p.resolve_many([a, b])
+            self.assertEqual([p.get_comment(x)["status"] for x in (a, b)], ["resolved", "resolved"])
+            p.undo_close([a, b])
+            self.assertEqual([p.get_comment(x)["status"] for x in (a, b)], ["pending", "awaiting_review"])
+            p.delete_comment(a)
+            with self.assertRaises(ProofTeXError):
+                p.get_comment(a)
+            p.undo_close([a])
+            c = p.get_comment(a)
+            self.assertEqual((c["status"], c["body"], c["anchor"]["rects"], [r["text"] for r in c["replies"]]),
+                             ("pending", before[0]["body"], before[0]["anchor"]["rects"], ["已改为 both"]))
+            self.assertEqual(p.add_comment_general("新的一条")["id"], "C003")  # 编号不重用
+            p.undo_close([a])  # 已经在了：不做什么
+            p.delete_comment(a)
+            p.delete_comment(b)
+            with self.assertRaises(ProofTeXError) as e:  # 只留最近删的那一条
+                p.undo_close([a])
+            self.assertEqual(e.exception.code, "comment_not_found")
+            p.undo_close([b])
+            self.assertEqual(p.get_comment(b)["status"], "awaiting_review")
+
+    def test_resolving_many_is_all_or_nothing(self):
+        with TempProject() as t:
+            p = Project(t.root)
+            t.fake_build(p)
+            a = add_target(p)["id"]
+            with self.assertRaises(ProofTeXError):
+                p.resolve_many([a, "C999"])
+            self.assertEqual(p.get_comment(a)["status"], "pending")
+
+    def test_outline_has_the_printed_numbers(self):
+        """左侧章节用排版出来的编号：取自辅助文件，标题对得上才算；带星号的没有编号。"""
+        with TempProject() as t:
+            p = Project(t.root)
+            aux = "\\relax\n\\@writefile{toc}{\\contentsline {section}{\\numberline {1}Introduction}{1}{section.1}\\protected@file@percent }\n\\@input{sections/method.aux}\n"
+            (t.root / "build" / "main.aux").write_text(aux, encoding="utf-8")
+            (t.root / "build" / "sections").mkdir(exist_ok=True)
+            (t.root / "build" / "sections" / "method.aux").write_text("\\@writefile{toc}{\\contentsline {section}{\\numberline {\\textup {2}}Method}{1}{section.2}}\n\\@input{main.aux}\n", encoding="utf-8")
+            t.fake_build(p)
+            (t.root / "build" / "main.aux").unlink()  # 编译时就记下了，之后清掉辅助文件也不影响
+            heads = p.outline(p.latest_build()["id"])
+            self.assertEqual([(h["title"].split()[0], h["no"]) for h in heads], [("Introduction", "1"), ("Method", "2")])
+
+    def test_numbers_follow_the_order_of_headings(self):
+        from prooftex.service import _numbered
+        heads = [{"level": 1, "title": t} for t in ("Setup", "Notes", "Setup")]
+        toc = [["section", "1", "Setup"], ["section", "", "Notes"], ["section", "3", "Setup"]]
+        self.assertEqual([h["no"] for h in _numbered(heads, toc)], ["1", "", "3"])
+        self.assertEqual([h["no"] for h in _numbered([{"level": 1, "title": "Other"}], toc)], [""])
+
     def test_duplicate_sentence_maps_to_selected_occurrence(self):
         with TempProject() as t:
             p = Project(t.root)

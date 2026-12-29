@@ -178,6 +178,18 @@ def read_source(p, file: str, line_start: int, line_end: int) -> dict:
             "text": "".join(lines[line_start - 1:line_end]).replace("\r\n", "\n").rstrip("\n")}
 
 
+def read_near(p, file: str, line: int, most: int = 6) -> dict:
+    """某一行连同它的上下文：前后到空行为止，各不超过 most 行。"""
+    f = _resolve(p, file)
+    lines = patch.lines(_decode(f.read_bytes(), file)) if f.is_file() else []
+    n = a = z = min(max(line, 1), max(len(lines), 1))
+    while a > 1 and n - a < most and lines[a - 2].strip():
+        a -= 1
+    while z < len(lines) and z - n < most and lines[z].strip():
+        z += 1
+    return read_source(p, file, a, z)
+
+
 def write_source(p, file: str, line_start: int, line_end: int, expected: str, text: str) -> dict:
     """替换若干行。expected 为打开编辑框时的内容，磁盘上已不同则拒绝。"""
     if read_source(p, file, line_start, line_end)["text"] != expected:

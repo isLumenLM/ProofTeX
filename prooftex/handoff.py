@@ -74,7 +74,7 @@ def reply(p, cid: str, text: str, done: bool = False, name: str | None = None) -
         raise ProofTeXError("empty_reply", "回复内容为空")
     if c["status"] == "resolved":
         if not p.closed_by_version(cid):
-            raise ProofTeXError("closed", f"{cid} 已由作者关闭，不用再回复")
+            raise ProofTeXError("closed", f"{cid} 作者已标为解决，不用再回复")
         # 以前随新版本自动关闭的：还可以补充；是提问就重新打开，否则作者看不到
         p.agent_followup(cid, text.strip(), name or "AI", versions.asks_author(text))
         return {"id": cid, "status": p.get_comment(cid)["status"]}
@@ -130,7 +130,7 @@ def _how(comments: list[dict], command: str, on: str, final: list[str] = ()) -> 
                   "每条批注都要回复作者，回复会立即显示在作者的界面上：", "",
                   f'   {command} reply {i} "怎么改的，为什么" --done {on}     已改好',
                   f'   {command} reply {i} "回答，或想问作者的问题" {on}     没有改：只是回答作者的提问，或意思不明、缺信息、不同意', "",
-                  "改好了又有问题想问作者时，直接写在回复里，以问号结尾：作者会看到这条在等回答。改好的批注由作者确认后关闭，你不用管。",
+                  "改好了又有问题想问作者时，直接写在回复里，以问号结尾：作者会看到这条在等回答。改好的批注由作者确认，你不用管。",
                   "回复里有引号、百分号或换行时，先写进一个 UTF-8 文本文件，用 --file 文件路径 代替引号里的内容。", ""]
     review = [c["id"] for c in comments if c.get("review")]
     if review:

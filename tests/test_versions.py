@@ -69,6 +69,42 @@ class GitTest(_Env):
         info = vcs.info(a, "build")
         self.assertEqual((info["enabled"], info["prefix"], info["dirty"]), (True, "paper-a", []))
 
+    def test_files_of_a_version_in_one_go(self):
+        """一次读出好几个文件：有空的、没有的、带空格和中文名的、行尾是 CRLF 的，内容里还有看着像表头的行。"""
+        p = self.tmp / "p"
+        odd = "0123456789012345678901234567890123456789 blob 3\nabc\n"
+        texts = {"main.tex": "A\r\nB\r\n", "空 文件.tex": "", "sections/第 一 节.tex": "一\n", "odd.tex": odd}
+        for rel, text in texts.items():
+            self.write(p / rel, text)
+        git(p, "init", "-q")
+        git(p, "config", "core.autocrlf", "false")
+        git(p, "add", "-A")
+        git(p, "commit", "-qm", "init")
+        sha = vcs.log(p)[0]["sha"]
+        got = vcs.load(p, sha, ["main.tex", "没有 blob 3", "空 文件.tex", "sections", "sections/第 一 节.tex", "odd.tex"])
+        self.assertEqual(got, {**{k: v.encode() for k, v in texts.items()}, "没有 blob 3": None, "sections": None})
+        self.assertEqual(vcs.show(p, sha, "odd.tex"), odd.encode())
+
+    def test_history_follows_every_kind_of_head(self):
+        """历史按 HEAD 记住，HEAD 直接从文件里读：新提交、打包过的引用、切换分支、游离的 HEAD、另一个工作树都要认得出来。"""
+        p = self.tmp / "p"
+        self.write(p / "main.tex", "1\n")
+        git(p, "init", "-q", "-b", "main")
+        self.assertEqual((vcs._head(p), vcs.log(p)), (None, []))
+        for i in (1, 2, 3):
+            self.write(p / "main.tex", f"{i}\n")
+            git(p, "add", "-A")
+            git(p, "commit", "-qm", f"v{i}")
+            self.assertEqual((vcs._head(p), vcs.log(p)[0]["subject"]), (git(p, "rev-parse", "HEAD").strip(), f"v{i}"))
+        git(p, "pack-refs", "--all")
+        self.assertEqual(vcs._head(p), git(p, "rev-parse", "HEAD").strip())
+        git(p, "worktree", "add", "-q", "-b", "side", str(self.tmp / "w"), "HEAD~1")
+        self.assertEqual([c["subject"] for c in vcs.log(self.tmp / "w")], ["v2", "v1"])
+        git(p, "checkout", "-q", "--detach", "HEAD~2")
+        self.assertEqual([c["subject"] for c in vcs.log(p)], ["v1"])
+        vcs.log(p)[0]["subject"] = "改了返回值"
+        self.assertEqual(vcs.log(p)[0]["subject"], "v1")  # 记住的那份不受影响
+
     def test_folder_ignored_by_outer_repo(self):
         repo = self.tmp / "repo"
         self.write(repo / ".gitignore", "drafts/\n")

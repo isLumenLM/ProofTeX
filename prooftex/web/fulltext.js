@@ -9,7 +9,6 @@ const BATCH_CHARS = 3200, BATCH_MAX = 12;
 let app = null; // { ui, pageLines, sentenceRects, goTo, currentPage, redraw, openPdf, settings, setup, open }
 
 const ft = {
-  two: false, // 双栏
   key: null, // 正在显示的是哪份 PDF 的段落
   paras: [],
   boxes: [], // 各段在当前页面上的位置；页面显示修订稿时和 paras 自带的不同
@@ -26,10 +25,6 @@ const ft = {
 
 /** 页边的译文便签是否打开。 */
 export const notesOn = () => store.get("trNotes", false);
-/** 正文是不是双栏：左右两半各有不少段落。 */
-export const twoColumn = () => ft.two;
-/** 这块文字是不是在左栏。 */
-export const inLeft = (r, width) => r[2] < width * 0.56 && r[2] - r[0] < width * 0.5 && r[0] < width * 0.3;
 export const shown = () => !$("panel-translation").hidden && !document.body.classList.contains("side-hidden");
 const sentsOf = (p) => (p.sents ||= sentences(p.text));
 /** 一段的译文：整段译过的，或者每一句都单独译过的。 */
@@ -101,11 +96,6 @@ async function load() {
       ft.picks ||= had.picks;
     }
     if (ft.key !== key) return;
-    const W = ui.pages[0]?.size[0] || 612, all2 = got.boxes.flat(), left = all2.filter(({ rect: r }) => inLeft(r, W)).length;
-    const two = left > all2.length * 0.25 && all2.filter(({ rect: r }) => r[0] > W * 0.45).length > all2.length * 0.25;
-    const turned = two !== ft.two;
-    ft.two = two;
-    if (turned && notesOn()) app.relayout(); // 左页边要不要放便签
     const was = ft.paras[ft.active]?.text; // 选中的那一段还在就接着选中；改过几个字也认得出
     const i = was ? closest(got.paras.map((p) => p.text), was) : -1;
     Object.assign(ft, got, { active: i, sent: i >= 0 && got.paras[i].text === was ? ft.sent : -1 });

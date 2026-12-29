@@ -15,14 +15,14 @@ from dataclasses import replace
 from pathlib import Path
 
 from prooftex import build as bld
-from prooftex import patch, vcs, versions
+from prooftex import importer, patch, vcs, versions
 from prooftex.db import sha256_bytes
 from prooftex.errors import ProofTeXError
 from prooftex.paths import file_lock
 from prooftex.pdfinfo import page_sizes
 from prooftex.synctex import SyncTeX
 
-DIR = "prooftex-rev"  # 位于编译输出目录下
+DIR = importer.OURS  # 位于编译输出目录下
 VERSION = 10  # 标记方式变了就加一，旧的缓存随之作废
 KEEP = 4  # 每次编译保留最近几份修订稿（取舍过程中会产生多份）
 

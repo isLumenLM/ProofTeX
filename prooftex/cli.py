@@ -135,7 +135,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = cm.add_parser("list", parents=[common])
     s.add_argument("--status", choices=STATUSES)
-    s.add_argument("--all", action="store_true", help="连同已关闭的")
+    s.add_argument("--all", action="store_true", help="连同已解决的")
     s.set_defaults(fn=lambda pr, a: pr.list_comments(a.status) if a.status or a.all else _live(pr.list_comments()))
 
     s = cm.add_parser("show", parents=[common], help="一条或几条批注的全文和讨论（纯文本）")
@@ -332,7 +332,7 @@ def _reviews(pr: Project, a) -> dict:
 
 
 def _live(d: dict) -> dict:
-    """默认不列已关闭的批注：越积越多，AI 用不上。"""
+    """默认不列已解决的批注：越积越多，AI 用不上。"""
     n = len(d["comments"])
     d["comments"] = [c for c in d["comments"] if c["status"] != "resolved"]
     return {**d, "closed": n - len(d["comments"])}

@@ -1,6 +1,10 @@
 # 第三方组件
 
-ProofTeX 自己的代码使用 MIT 许可证。下列文件随包提供，未经修改，使用各自的许可证，全文在对应目录里。均来自 npm 包 `pdfjs-dist@6.5.438`，来源和校验值见 `prooftex/web/vendor/pdfjs/VENDOR.md`。
+ProofTeX 自己的代码使用 MIT 许可证。下列文件随包提供，使用各自的许可证，全文在对应目录里。
+
+## PDF.js
+
+未经修改，均来自 npm 包 `pdfjs-dist@6.5.438`，来源和校验值见 `prooftex/web/vendor/pdfjs/VENDOR.md`。
 
 | 组件 | 位置（`prooftex/web/vendor/pdfjs/` 下） | 许可证 |
 | --- | --- | --- |
@@ -13,3 +17,13 @@ ProofTeX 自己的代码使用 MIT 许可证。下列文件随包提供，未经
 | qcms，Mozilla Corporation、Marti Maria | `wasm/qcms_bg.wasm` | MIT，见 `wasm/LICENSE_QCMS`、`LICENSE_PDFJS_QCMS` |
 
 Liberation 字体是独立的数据文件，只在 PDF 没有嵌入字体时用来显示，不影响 ProofTeX 代码的许可证。字体源文件由上游提供：<https://github.com/liberationfonts>。
+
+## 界面字体
+
+在 `prooftex/web/vendor/fonts/` 下。都是修改版：只取出常用字，改了名，存成 woff2；不含原字体的保留名称。来源、校验值和制作方法见同目录的 `VENDOR.md`。
+
+| 文件 | 原字体 | 许可证 |
+| --- | --- | --- |
+| `cm.woff2`、`cm-italic.woff2` | New Computer Modern，Antonis Tsolomitis | GUST Font License（LPPL 1.3c），见 `GUST-FONT-LICENSE.txt` |
+| `song.woff2` | Noto Serif SC，Adobe、Google | SIL OFL 1.1，见 `OFL-NotoSerifSC.txt` |
+| `kai.woff2` | 霞鹜文楷 屏幕阅读版（LXGW WenKai Screen），LXGW；基于 Klee One，Fontworks | SIL OFL 1.1，见 `OFL-LXGWWenKai.txt` |

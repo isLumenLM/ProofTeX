@@ -161,6 +161,9 @@ export function groupLines(items, pageWidth) {
   return out;
 }
 
+/** 是不是双栏稿：左右两栏各有不少行。lines 可以是好几页的。 */
+export const twoColumns = (lines) => [1, 2].every((col) => lines.filter((l) => l.col === col).length > lines.length * 0.25);
+
 const similar = (a, b) => Math.abs(a.h - b.h) <= Math.max(a.h, b.h) * 0.12;
 const CLOSED = /[.!?。！？；][”"’'」』）)\]\d]*$/; // 行末已是句末
 const LOWER = /^[a-zà-öø-ÿα-ω(,;，。；：、）]/;

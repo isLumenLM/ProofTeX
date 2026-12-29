@@ -14,7 +14,7 @@ from prooftex import cli, importer
 from prooftex.errors import ProofTeXError
 from prooftex.server import make_server
 from prooftex.service import Project
-from tests.helpers import FIXTURE
+from tests.helpers import FIXTURE, TempProject
 
 DOC = "\\documentclass{article}\n\\begin{document}\nHello.\n\\end{document}\n"
 
@@ -54,6 +54,18 @@ class DetectTest(unittest.TestCase):
             t.write("notes.tex", "% \\documentclass{article}\n% \\begin{document}\n")
             t.write("a/real.tex", DOC)
             self.assertEqual(importer.detect(t.dir / "paper")["main"], "a/real.tex")
+
+    def test_own_leftovers_are_not_the_paper(self):
+        """以前排过修订稿的文件夹改名后重新打开：编译输出里那份改写过的源文件不能当成主文件，输出目录也还是原来的。"""
+        with Tmp() as t:
+            for top in ("", "build/prooftex-rev/"):
+                t.write(top + "main.tex", DOC)
+                for i in range(4):
+                    t.write(f"{top}sections/s{i}.tex", "% !TEX root = ../main.tex\n文字")
+            t.write("build/prooftex-rev/preamble.txt", "x")
+            t.write("build/main.pdf", "x")
+            d = importer.detect(t.dir / "paper")
+            self.assertEqual((d["main"], d["candidates"], d["ambiguous"], d["out_dir"]), ("main.tex", ["main.tex"], False, "build"))
 
     def test_two_equal_candidates_are_ambiguous(self):
         with Tmp() as t:
@@ -161,6 +173,47 @@ class OpenTest(unittest.TestCase):
             self.assertTrue(res["configured_before"])
             self.assertEqual(res["project"]["engine"], "lualatex")
             self.assertEqual(importer.recent()[0]["path"], str((t.dir / "paper").resolve()))
+
+    def test_renamed_folder_keeps_its_comments(self):
+        """文件夹改名或挪走后重新打开：批注、定稿标记都接过来，原来的那份数据留着。"""
+        with TempProject() as t:
+            importer.open_project(t.root, "main.tex")
+            p = Project(t.root)
+            t.fake_build(p)
+            p.add_comment_general("改名之前写的")
+            p._set_meta("deadline", "2027-01-15")
+            p.conn.close()
+            other = t.tmp / "同一个模板的另一篇"
+            other.mkdir()
+            (other / "main.tex").write_text("\\documentclass{article}\n\\usepackage{graphicx}\n\\begin{document}\n完全不同的一篇，和原来的那份没有一句相同的话。\n\\end{document}\n", encoding="utf-8")
+            copy = t.tmp / "复制出来的"
+            shutil.copytree(t.root, copy)
+            self.assertIsNone(importer.open_project(copy)["moved_from"])  # 原来的还在：是另一份稿件
+            shutil.rmtree(copy)
+            importer.forget(copy)
+            new = t.tmp / "别处" / "改名以后"
+            new.parent.mkdir()
+            t.root.rename(new)
+            self.assertIsNone(importer.open_project(other)["moved_from"])
+            (new / "sections" / "intro.tex").write_text((new / "sections" / "intro.tex").read_text(encoding="utf-8") + "\n挪走以后又写了一段新的内容，不影响认出它。\n", encoding="utf-8")
+            res = importer.open_project(new)
+            self.assertEqual((res["moved_from"], res["configured_before"], res["project"]["main"]), (str(t.root), True, "main.tex"))
+            q = Project(new)
+            self.addCleanup(q.conn.close)
+            self.assertEqual([c["body"] for c in q.list_comments()["comments"]], ["改名之前写的"])
+            self.assertEqual((q._meta("deadline"), q._meta("root")), ("2027-01-15", str(new)))
+            self.assertTrue(q.pdf_path().read_bytes().startswith(b"%PDF"))
+            paths = [r["path"] for r in importer.remembered()]
+            self.assertIn(str(new), paths)
+            self.assertNotIn(str(t.root), paths)
+            self.assertIsNone(importer.open_project(new)["moved_from"])  # 只接一次
+            again = t.tmp / "又改名"
+            q.conn.close()
+            new.rename(again)
+            shutil.copytree(again, t.tmp / "示例")
+            self.assertIsNone(importer.open_project(t.tmp / "示例", fresh=True)["moved_from"])  # 重新打开示例稿件时，不要把删掉的那份接回来
+            importer.forget(new)  # 不在“最近打开”里也认得出，如把备份的数据恢复到另一台电脑
+            self.assertEqual(importer.open_project(again)["moved_from"], str(new))
 
     def test_cli_import_zip(self):
         with Tmp() as t:

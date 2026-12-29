@@ -38,6 +38,51 @@ export function wordDiff(oldText, newText) {
   return merge(diffSeq(a, b).map((p) => ({ op: p.op, text: p.item })));
 }
 
+/** 给人看的对比：改得很碎的地方连成一片，整段划掉、整段新增，不让几个没变的词夹在中间。表格各格之间不连。 */
+export function readableDiff(oldText, newText) {
+  const size = (s) => [...s.trim()].reduce((n, c) => n + (c > "\u2e7f" ? 2 : 1), 0), out = [{ del: "", ins: "" }]; // 改动和没变的文字交替：{ del, ins }、文字、{ del, ins }…
+  for (const p of wordDiff(oldText, newText)) {
+    if (p.op === "eq") out.push(p.text, { del: "", ins: "" });
+    else out.at(-1)[p.op] += p.text;
+  }
+  const most = (g) => Math.max(size(g.del), size(g.ins));
+  for (let i = 1; i < out.length - 1;) {
+    const text = out[i], n = size(text), a = most(out[i - 1]), b = most(out[i + 1]);
+    if (!a || !b || /[&␟\n]|\\\\/.test(text) || !((n <= a && n <= b) || (n <= 12 && n <= a + b))) { i += 2; continue; }
+    const [x, , y] = out.splice(i - 1, 3);
+    out.splice(i - 1, 0, { del: x.del + text + y.del, ins: x.ins + text + y.ins });
+    i = Math.max(1, i - 2); // 连起来以后，前面的也许又能接上
+  }
+  return merge(out.flatMap((g) => (typeof g === "string" ? [{ op: "eq", text: g }] : [{ op: "del", text: g.del }, { op: "ins", text: g.ins }])));
+}
+
+/** 表格两格之间的记号：源码里写作 &，换成这个字，界面上画成一道细线（\& 才是印出来的 &）。 */
+export const CELL = "␟";
+/** 表格的记号：行末的 \\ 去掉，格与格之间换成 CELL；公式里只管对齐的 &（后面跟着等号之类）去掉。 */
+const cells = (s) => s.replace(/\\\\\*?(?:\[[^\]\n]*\])?[ \t]*(?=\n|$)/g, "").replace(/\\\\\*?(?:\[[^\]\n]*\])?[ \t]*/g, "\n")
+  .replace(/(?<!\\)&(?=\s*(?:[=<>≤≥≈]|\\(?:[lg]eq?|approx|sim|equiv|in|to|propto)(?![A-Za-z])))/g, "").replace(/(?<!\\)&/g, CELL);
+
+/** 源码里只为排版而写的记号换成排出来的样子：\% 就是 %，\ref{tab:a} 写成 [tab:a]。公式照原样。refs 为 false 时引用也照原样。 */
+export const plainTex = (s, refs = true) => cells(refs ? s.replace(CITE, (_, x) => `[${x.replace(/\s*,\s*/g, ", ")}]`) : s).replace(/\\([%&_#$])/g, "$1").replace(/(?<!\\)~|\\[, ]/g, " ").replace(/``/g, "“").replace(/''/g, "”").replace(/---/g, "—").replace(/--/g, "–").replace(/\\(?:emph|textit|textbf|text)\{([^{}]*)\}/g, "$1");
+
+const CITE = /\\[A-Za-z]*(?:ref|cite)[A-Za-z]*\*?(?:\[[^\]]*\])*\{([^{}]*)\}/g;
+/** 两段源码里引用的写法是不是一样：\ref 改成 \cref 也要看得出来。 */
+export const sameRefs = (a, b) => { const all = (s) => (s.match(CITE) || []).map((x) => x.slice(0, x.lastIndexOf("{"))).join(); return all(a) === all(b); };
+
+/** 新取来的一份列表里，内容没变的仍用原来的对象；一处都没变，连列表也用原来的。这样看是不是同一个对象，就知道变没变。 */
+export function share(old, now) {
+  const had = new Map((old || []).map((x) => [x.id, x]));
+  const out = now.map((x) => (had.has(x.id) && JSON.stringify(had.get(x.id)) === JSON.stringify(x) ? had.get(x.id) : x));
+  return old && out.length === old.length && out.every((x, i) => x === old[i]) ? old : out;
+}
+
+/** 两份列表之间变了的、多出来的和少了的，各项的 id。 */
+export function changedIds(old, now) {
+  if (old === now) return [];
+  const a = new Map(old.map((x) => [x.id, x])), b = new Map(now.map((x) => [x.id, x]));
+  return [...new Set([...a.keys(), ...b.keys()])].filter((id) => a.get(id) !== b.get(id));
+}
+
 function merge(parts) {
   const out = [];
   for (const p of parts) {

@@ -11,6 +11,7 @@ import re
 import os
 import functools
 import subprocess
+import threading
 import time
 from pathlib import Path
 
@@ -20,11 +21,11 @@ TEXT_EXT = (".tex", ".bib", ".sty", ".cls", ".bst", ".txt", ".md")
 SEP = "\x1f"
 
 
-def _run(root: Path, *args: str, check: bool = True, binary: bool = False, timeout: int = 60):
+def _run(root: Path, *args: str, check: bool = True, binary: bool = False, timeout: int = 60, feed: bytes | None = None):
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0", "LC_ALL": "C"}
     try:
         r = subprocess.run(["git", "-c", "core.quotepath=off", *args], cwd=root, capture_output=True,
-                           timeout=timeout, env=env)
+                           timeout=timeout, env=env, input=feed)
     except FileNotFoundError:
         raise ProofTeXError("git_missing", "没有找到 git，请先安装 Git") from None
     except subprocess.TimeoutExpired:
@@ -37,13 +38,16 @@ def _run(root: Path, *args: str, check: bool = True, binary: bool = False, timeo
     return r.returncode, r.stdout.decode("utf-8", errors="replace")
 
 
-def _excludes(root: Path, out_dir: str) -> list[str]:
-    """排除编译输出目录；已被 .gitignore 忽略时不必（也不能）再写进路径参数。"""
+def _skip(out_dir: str) -> list[str]:
+    """只读的命令排除编译输出目录。"""
     out = out_dir.strip("/").replace("\\", "/")
-    if not out or out == ".":
-        return []
-    code, _ = _run(root, "check-ignore", "-q", f"{out}/", check=False)
-    return [] if code == 0 else [f":(exclude){out}"]
+    return [f":(exclude){out}"] if out and out != "." else []
+
+
+def _excludes(root: Path, out_dir: str) -> list[str]:
+    """提交时排除编译输出目录；已被 .gitignore 忽略时不必（也不能）再写进路径参数。"""
+    skip = _skip(out_dir)
+    return [] if skip and _run(root, "check-ignore", "-q", f"{skip[0].partition(')')[2]}/", check=False)[0] == 0 else skip
 
 
 _roots: dict[str, tuple[Path, Path]] = {}  # 稿件目录 → (最近的含 .git 的上级目录, git 报告的仓库根)
@@ -81,6 +85,25 @@ def _ignored(root: Path) -> bool:
     return code == 0 and not _run(root, "ls-files", "--", ".", check=False)[1].strip()
 
 
+def _head(root: Path) -> str | None:
+    """现在是哪个提交。直接读仓库里的文件：界面每几秒查询一次，而 Windows 上启动一次 git 要几十毫秒。读不出来时返回 None。"""
+    top = repo_root(root)
+    try:
+        d = top / ".git"
+        if d.is_file():  # 工作树、子模块
+            d = (top / d.read_text(encoding="utf-8").partition("gitdir:")[2].strip()).resolve()
+        ref = (d / "HEAD").read_text(encoding="utf-8").strip()
+        if ref.startswith("ref:"):
+            name, common = ref[4:].strip(), d / "commondir"
+            base = (d / common.read_text(encoding="utf-8").strip()).resolve() if common.is_file() else d
+            loose = next((x for x in (d / name, base / name) if x.is_file()), None)
+            packed = [] if loose else (base / "packed-refs").read_text(encoding="utf-8").splitlines()
+            ref = loose.read_text(encoding="utf-8").strip() if loose else next((x[:-len(name)].strip() for x in packed if x.endswith(f" {name}")), "")
+        return ref if re.fullmatch(r"[0-9a-f]{40,64}", ref) else None
+    except (OSError, TypeError, ValueError):
+        return None
+
+
 def has_commits(root: Path) -> bool:
     code, _ = _run(root, "rev-parse", "--verify", "-q", "HEAD", check=False)
     return code == 0
@@ -104,8 +127,14 @@ def _to_root(root: Path, top: Path, repo_rel: str) -> str:
 
 def log(root: Path, limit: int = 60, extra=()) -> list[dict]:
     """改动过这份稿件（含附加路径）的提交，新的在前。"""
-    code, out = _run(root, "log", f"-n{limit}", f"--format=%H{SEP}%h{SEP}%an{SEP}%ct{SEP}%P{SEP}%s{SEP}%b%x1e", "--",
-                  *_specs(root, extra), check=False)
+    head, specs = _head(root), tuple(_specs(root, extra))
+    commits = _log_at(root, head, max(limit, 60), specs) if head else _log(root, "HEAD", limit, specs)
+    return [dict(c) for c in commits[:limit]]
+
+
+def _log(root: Path, head: str, limit: int, specs: tuple) -> list[dict]:
+    code, out = _run(root, "log", f"-n{limit}", f"--format=%H{SEP}%h{SEP}%an{SEP}%ct{SEP}%P{SEP}%s{SEP}%b%x1e", head, "--",
+                  *specs, check=False)
     if code != 0:
         if not has_commits(root):
             return []
@@ -121,10 +150,13 @@ def log(root: Path, limit: int = 60, extra=()) -> list[dict]:
     return commits
 
 
+_log_at = functools.lru_cache(maxsize=32)(_log)  # 从同一个提交往前看，历史不会变
+
+
 def change_counts(root: Path, out_dir: str, limit: int = 60, extra=()) -> dict[str, int]:
     """每个版本相对它的上一版改了几处：{sha: 处数}。合并提交没有自己的改动，不计。"""
     code, out = _run(root, "log", f"-n{limit}", "-p", "-U0", "--no-color", "--no-ext-diff", "--format=%x1e%H", "--",
-                     *_specs(root, extra), *_excludes(root, out_dir), check=False)
+                     *_specs(root, extra), *_skip(out_dir), check=False)
     if code != 0:
         return {}
     counts = {}
@@ -136,8 +168,7 @@ def change_counts(root: Path, out_dir: str, limit: int = 60, extra=()) -> dict[s
 
 def dirty_files(root: Path, out_dir: str, extra=()) -> list[str]:
     top = repo_root(root)
-    _, out = _run(root, "status", "--porcelain", "--untracked-files=all", "--", *_specs(root, extra),
-                  *_excludes(root, out_dir))
+    _, out = _run(root, "status", "--porcelain", "--untracked-files=all", "--", *_specs(root, extra), *_skip(out_dir))
     files = []
     for line in out.splitlines():
         if not line.strip():
@@ -174,12 +205,46 @@ def _files_at(root: Path, sha: str, extra: tuple) -> tuple[str, ...]:
     return tuple(_to_root(root, top, x) for x in out.splitlines() if x)
 
 
-@functools.lru_cache(maxsize=512)
+_files: dict[tuple, bytes | None] = {}  # (稿件目录, 提交, 文件) → 内容；提交的内容不会变
+_guard = threading.Lock()
+
+
 def show(root: Path, sha: str, rel: str) -> bytes | None:
-    top = repo_root(root)
-    repo_rel = Path(os.path.relpath((root / rel).resolve(), top.resolve())).as_posix()
-    r = _run(root, "show", f"{sha}:{repo_rel}", check=False, binary=True)
-    return r.stdout if r.returncode == 0 else None
+    """某个版本里的一个文件；没有时为 None。"""
+    return load(root, sha, [rel])[rel]
+
+
+def load(root: Path, sha: str, rels) -> dict[str, bytes | None]:
+    """某个版本里的这几个文件：{文件: 内容}，没有的为 None。没读过的一次读出来。"""
+    with _guard:
+        out = {r: _files[root, sha, r] for r in rels if (root, sha, r) in _files}
+    need = [r for r in rels if r not in out]
+    if need:
+        out.update(_read(root, sha, need))
+        with _guard:
+            _files.update({(root, sha, r): out[r] for r in need})
+            for k in list(_files)[:-512]:
+                del _files[k]
+    return out
+
+
+def _read(root: Path, sha: str, rels: list[str]) -> dict[str, bytes | None]:
+    top = repo_root(root).resolve()
+    names = [Path(os.path.relpath((root / r).resolve(), top)).as_posix() for r in rels]
+    ask = "".join(f"{sha}:{n}\n" for n in names if "\n" not in n)
+    data = _run(root, "cat-file", "--batch", check=False, binary=True, feed=os.fsencode(ask)).stdout
+    out, at = dict.fromkeys(rels), 0
+    for rel, name in zip(rels, names):  # 每个文件：一行“编号 blob 字节数”，接着是内容和一个换行；没有的只有一行
+        end = data.find(b"\n", at)
+        if "\n" in name or end < 0:
+            continue
+        m = re.fullmatch(rb"[0-9a-f]{40,64} (\w+) (\d+)", data[at:end])
+        at = end + 1
+        if m:
+            size = int(m[2])
+            out[rel] = data[at:at + size] if m[1] == b"blob" else None
+            at += size + 1
+    return out
 
 
 def init(root: Path, out_dir: str) -> dict:
@@ -257,6 +322,7 @@ def _line_offsets(lines: list[str]) -> list[int]:
     return out
 
 
+@functools.lru_cache(maxsize=2048)  # 改一处重新编译后，其余各段还是原来那几对，不用再比
 def _split(old: str, new: str) -> list[tuple[int, int, int, int]]:
     """把一段改动拆成几处：[(原文起, 止, 新文起, 止)]。整段重写或拆开会弄坏括号的不拆。
 
@@ -380,11 +446,12 @@ def restore_edits(new: str, hunks: list[dict]) -> list[tuple[int, int, str, str]
 def compare(root: Path, base: str, current: dict[str, bytes], extra=(), whole: bool = False) -> list[dict]:
     """某个提交与当前源码（编译快照）之间的改动。current：相对路径 → 内容。whole：current 是一整个版本，其中没有的文件就是删掉了。"""
     base_files = {f for f in files_at(root, base, extra)}
+    olds = load(root, base, [f for f in base_files if f.lower().endswith(TEXT_EXT)])
     hunks: list[dict] = []
     for rel in sorted(base_files | set(current)):
         if not rel.lower().endswith(TEXT_EXT):
             continue
-        old_b = show(root, base, rel) if rel in base_files else None
+        old_b = olds.get(rel)
         new_b = current.get(rel)
         if old_b == new_b:
             continue

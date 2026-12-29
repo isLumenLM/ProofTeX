@@ -5,17 +5,20 @@
 // 批注和论文内容一律作为数据处理：只用 textContent 写入页面，不拼接 HTML。
 import * as pdfjsLib from "/static/vendor/pdfjs/pdf.min.mjs";
 import { clientRectToPdf, dragRect, mergeLineRects, pdfRectToCss, splitBlocks, stackNotes } from "/static/geometry.js";
-import { wordDiff } from "/static/diff.js";
-import { FORMULA, findSentence, groupLines, linkLines, nearestBox, paragraphAt, sentenceAt } from "/static/lines.js";
+import { CELL, changedIds, plainTex, readableDiff, sameRefs, share, wordDiff } from "/static/diff.js";
+import { FORMULA, findSentence, groupLines, linkLines, nearestBox, paragraphAt, sentenceAt, twoColumns } from "/static/lines.js";
 import { changesFor, handledIds } from "/static/link.js";
+import { destPoint, excerpt, linkAreas } from "/static/links.js";
+import { mentions, rank, rankBelow, startOn } from "/static/place.js";
 import * as find from "/static/find.js";
 import * as fulltext from "/static/fulltext.js";
-import { allMatches, restOnPage, squash } from "/static/text.js";
-import { $, TOKEN, api, ask, el, fail, fmtSeconds, fmtTime, hideToast, icon, px, request, setPaper, store, toast, undoing } from "/static/util.js";
+import { plainly } from "/static/texerrors.js";
+import { allMatches, restOnPage, squash, withGaps } from "/static/text.js";
+import { $, TOKEN, api, ask, el, fail, fill, fmtSeconds, fmtTime, hideToast, icon, prose, request, seal, setPaper, showStale, store, toast, uid, undoing, vanish } from "/static/util.js";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = "/static/vendor/pdfjs/pdf.worker.min.mjs";
 
-const STATUS = { pending: "待处理", in_progress: "AI 处理中", awaiting_review: "AI 已改，等你确认", resolved: "已关闭", needs_rework: "待处理" };
+const STATUS = { pending: "待处理", in_progress: "AI 处理中", awaiting_review: "AI 已改，等你确认", resolved: "已解决", needs_rework: "待处理" };
 const KIND = { added: "新文件", deleted: "删除的文件" };
 const HUNK_KINDS = [["number", "数字", "改了数值的地方"], ["cite", "引用", "改了文献或交叉引用的地方"], ["math", "公式", "改了公式的地方"], ["float", "图表", "图和表里的修改"],
   ["words", "措辞", "只改了文字，没有动数字、引用、公式和图表"], ["form", "标点格式", "只改了标点、大小写、格式或源码注释"]];
@@ -27,6 +30,8 @@ const ui = {
   scale: Math.min(4, Math.max(0.3, Number(store.get("zoom")) || 1.2)),
   fit: !Number(store.get("zoom")), // 随窗口适合宽度；手动缩放后关闭，下次打开沿用上次的比例
   margins: true, // 是否有地方画页边批注
+  twoSides: false, // 双栏稿的译文：左栏的便签放在左边
+  slip: null, // 放在页边的纸条（正在写的批注、正在看的修改）占着哪里，别的便签给它让开
   state: null,
   stateKey: "",
   projectRoot: undefined,
@@ -45,6 +50,9 @@ const ui = {
   layoutSeq: 0,
   outline: [],
   progress: null,
+  stamped: null, // 刚盖上“定”的那一节 { id, at }
+  fresh: null, // 刚写好的批注 { id, at }：纸条慢慢落回台面
+  inflight: 0, // 正在存的有几件：这时不拿后台的旧状态盖掉页面上已经改好的
   objects: [],
   base: null, // 选择的对比版本；null 表示默认（上一版）
   cmp: null, // { key, data }
@@ -64,6 +72,8 @@ const ui = {
   composing: false, // 输入法正在组字
   deferred: false, // 有新的编译结果，等作者写完再换
   active: null,
+  left: null, // 刚才放下的那处在哪 { at, top }
+  shelf: null, // 放弃了的批注怎么拿回来
   at: "list", // 选中的批注从哪里点开：note 页边便签，list 右侧列表
   down: null,
   drag: null,
@@ -84,7 +94,9 @@ const comments = () => ui.state?.comments || [];
 const openComments = () => comments().filter((c) => c.status !== "resolved");
 const handled = (c) => c.status === "awaiting_review"; // AI 改好了，等作者确认
 /** 批注针对的文字现在是什么样：被 AI 改写过的，按改写后的找。 */
-const textNow = (a) => (a.note === "rewritten" ? a.source_text : a.selected_text) || "";
+const textNow = (a) => (a.note === "rewritten" ? printed(a.source_text || "") : a.selected_text) || "";
+/** 一段源码排出来的文字。公式、引用和别的命令排成什么样不知道，用占位的记号代替。 */
+const printed = (s) => plainTex(s.replace(/(?<!\\)\$(?:[^$\\]|\\.)*\$|\\\(.*?\\\)/g, FORMULA), false).replaceAll(CELL, " ").replace(/\\[A-Za-z]+\*?(?:\[[^\]]*\])*(?:\{[^{}]*\})?/g, FORMULA);
 const hunks = () => ui.cmp?.data?.hunks || [];
 const aiRunning = () => ui.state?.ai?.status === "running";
 const keys = new WeakMap(); // 列表每次重画都要用到，算过的记下来
@@ -116,22 +128,22 @@ const showNotes = () => store.get("notes", true);
 /** 作者正在写东西：此时不更换页面。 */
 const writing = () => !!(ui.draft && $("composer-body").value.trim()) || !$("editor").hidden;
 /** 批注框开着、正按着鼠标选字或输入法正在组字：也先不换页，免得选区和批注框突然消失。 */
-const hold = () => writing() || !!ui.draft || (!!ui.commenting && !$("chg-pop").hidden) || !!ui.down || !!ui.drag || ui.composing;
+const hold = () => writing() || !!ui.draft || (!!ui.commenting && !$("chg-pop").hidden) || !!ui.down || !!ui.drag || ui.composing || shelved();
+/** 刚放弃的批注还能撤销：页面不动，撤销时才回得到原处。 */
+const shelved = () => !!ui.shelf && undoing.run === ui.shelf && !$("toast").hidden;
 const PLAIN_AFTER = 800; // 修订稿超过这么久（毫秒）还没排好，就先显示普通 PDF
 
 function diffNode(h) {
-  const box = el("div", { class: "diff" });
-  const parts = wordDiff(h.old_text || "", h.new_text || "");
+  const box = el("div", { class: "diff" }), raw = [h.old_text || "", h.new_text || ""], nice = raw.map((s) => plainTex(s, sameRefs(...raw)));
+  const parts = readableDiff(...(nice[0] === nice[1] ? raw : nice)); // 只改了记号的，照原样才看得出
   while (parts.length && !parts[0].text.trim()) parts.shift(); // 首尾的空行不占地方
   while (parts.length && !parts.at(-1).text.trim()) parts.pop();
   if (parts.every((x) => x.op === "eq")) return el("div", { class: "diff muted", text: "只改了空行或空格" });
-  parts[0] = { ...parts[0], text: parts[0].text.replace(/^\s*\n/, "") };
+  parts[0] = { ...parts[0], text: parts[0].text.replace(h.cut?.[0] ? /^\s+/ : /^\s*\n/, "") };
   parts.push({ ...parts.pop() });
   parts.at(-1).text = parts.at(-1).text.trimEnd();
-  for (const part of parts) {
-    if (part.op === "eq") box.append(part.text);
-    else box.append(el(part.op === "del" ? "del" : "ins", { text: part.text }));
-  }
+  const cells = (text) => text.split(CELL).flatMap((x, i) => (i ? [el("i", { class: "cell" }), x] : [x])); // 表格各格之间画一道细线
+  for (const part of parts) box.append(...(part.op === "eq" ? cells(part.text) : [el(part.op, {}, ...cells(part.text))]));
   if (h.cut?.[0]) box.prepend("… ");
   if (h.cut?.[1]) box.append(" …");
   return box;
@@ -149,7 +161,7 @@ window.addEventListener("blur", () => { pressed = false; });
 async function refresh(force = false) {
   const seq = ++ui.reqSeq;
   const data = await api(`/api/state${viewQuery()}`);
-  if (!force && pressed) return; // 正按着鼠标：此时重建按钮，这一下就点空了；下次轮询再更新
+  if ((!force && pressed) || ui.inflight) return; // 正按着鼠标：此时重建按钮，这一下就点空了；下次轮询再更新
   if (seq < ui.appliedSeq) return; // 较早发出、较晚返回的状态（例如切换稿件前的）不能覆盖新的
   ui.appliedSeq = seq;
   const g = data.git || {};
@@ -175,8 +187,9 @@ async function apply(data, gen) {
   if (opened) resetForProject(data.project);
   if (ui.state?.git?.head && g.head !== ui.state.git.head) ui.base = null; // 出现新版本：回到默认对比（这一版改了什么）
   const before = ui.state?.comments;
+  if (!opened) data.comments = share(before, data.comments);
   ui.state = data;
-  if (opened) firstSide();
+  if (opened) { firstSide(); renderLists(); } // 批注先列出来，修改等对比算完再补上
   noticeReplies(opened ? null : before); // 换了稿件时编号会重复，不能拿来比
   autoBuild(data);
   renderToolbar();
@@ -219,7 +232,7 @@ async function syncView() {
   if (!ui.docKey) await loadPdf(b.id);
   await compared;
   if (root !== ui.projectRoot || b.id !== ui.state.shown_build?.id) return; // 等待期间切换了稿件或有了新编译，由新的刷新接手
-  if (ui.docKey?.startsWith(`${b.id}:`)) renderOverlays();
+  if (ui.docKey?.startsWith(`${b.id}:`)) renderOverlays([]);
   renderLists();
   const wanted = ensureMarkup(b.id), mine = ui.rev;
   const old = () => !ui.docKey?.startsWith(`${b.id}:`) || staleView();
@@ -246,7 +259,7 @@ async function showRevision(b, root, wanted) {
     await loadPdf(b.id, rev);
     renderLists(); // 位置换成了这份修订稿上的
   }
-  renderOverlays();
+  renderOverlays([]);
 }
 
 /** 取得把修改排进正文的修订稿。返回 { view, pos }，view 为 null 表示显示原 PDF；返回 null 表示期间又有了新的请求。 */
@@ -326,13 +339,15 @@ function renderToolbar() {
   setBar("build-warning", failed);
   if (failed) {
     const e = last.errors?.[0];
-    $("build-warning-text").textContent = `编译失败${e ? `：${e.file} 第 ${e.line} 行，${e.message.replace(/[.\s]+$/, "")}` : ""}。${shown ? "下面仍是上一次成功的结果。" : ""}`;
+    $("build-warning-text").textContent = `编译失败${e ? `：${e.file} 第 ${e.line} 行，${plainly(e.message, e.near) || e.message.replace(/[.\s]+$/, "")}` : ""}。${shown ? "下面仍是上一次成功的结果。" : ""}`;
+    $("build-warning-text").title = e?.message || "";
     $("build-log").textContent = last.log_tail || "";
+    $("build-fix").hidden = !e || aiRunning() || !/^(?![A-Za-z]:|[\\/]|\.\.).+\.(tex|bib|sty|cls|tikz)$/i.test(e.file);
   }
   const undef = (!failed && last?.undefined) || [];
   setBar("undef-warning", undef.length);
-  $("undef-warning").textContent = undef.length
-    ? `PDF 中有 ${undef.length} 处引用显示为问号，找不到对应的条目：${undef.slice(0, 8).map((u) => `${u.kind === "citation" ? "文献" : "标签"} ${u.key}`).join("、")}${undef.length > 8 ? " 等" : ""}` : "";
+  $("undef-warning").replaceChildren(...(undef.length ? [`PDF 中有 ${undef.length} 处引用显示为问号，找不到对应的条目：`, ...undef.slice(0, 8).flatMap((u, i) => [i ? "、" : "",
+    el("button", { type: "button", class: "link", text: `${u.kind === "citation" ? "文献" : "标签"} ${u.key}`, title: "看它用在哪里", onclick: () => showGap(u).catch(fail) })]), undef.length > 8 ? " 等" : ""] : []));
   const running = aiRunning();
   $("m-download").disabled = !shown;
   const on = !!(g?.enabled && g.commits?.length);
@@ -346,6 +361,19 @@ function renderToolbar() {
   const d = g.dirty?.length || 0;
   $("btn-commit").disabled = !d || running;
   $("btn-commit").title = d ? `把 ${d} 个文件的改动保存为新版本（git 提交）` : "稿件没有新的改动";
+}
+
+/** 找不到条目的引用用在哪里。 */
+async function showGap({ kind, key }) {
+  const seek = () => (ui.progress?.sections || []).flatMap((s) => s.gaps).find((x) => x.page && x.kind === kind && x.text.includes(` ${key} `));
+  let g = seek();
+  for (let i = 0; !g && i < 10; i++) { // 刚编译好，新的 PDF 可能还在换上
+    await loadProgress();
+    if (!(g = seek())) await new Promise((r) => setTimeout(r, 300));
+  }
+  if (!g) return toast(`没有找到用到 ${key} 的地方`);
+  goTo(g.page, g.y || 0, 1 / 3, true);
+  flash(g.page, g.y || 0);
 }
 
 // ---------- 对比 ----------
@@ -485,16 +513,13 @@ async function loadPdf(buildId, rev = null) {
   const old = ui.task, mine = ui.loadSeq = (ui.loadSeq || 0) + 1;
   const next = { doc, key: `${buildId}:${view || ""}`, stop: () => root !== ui.projectRoot || mine !== ui.loadSeq, enter: () => {
     Object.assign(ui, { task, doc, objects: [], docKey: next.key, loaded: buildId, view, viewPos: view ? rev.pos : null, viewCmp: view ? rev.cmp : null });
-    if (st && ui.state) ui.state.comments = st.comments; // 批注换算到这份 PDF 上的位置
+    if (st && ui.state && !ui.inflight) ui.state.comments = share(ui.state.comments, st.comments); // 批注换算到这份 PDF 上的位置
     loadExtras(buildId, view).catch(() => {}); // 图表位置和目录稍后补上，不耽误先看到论文
     closeComposer();
   } };
-  let done = false;
-  while (!done) { // 排页面时窗口变了大小或换了缩放：按新的再排一次
-    done = await layoutPages(0, next);
-    if (done === "held") ui.deferred = true; // 排页面时作者开始选字：旧页面留着，写完再换
-    if (done === "held" || next.stop()) { if (ui.task !== task) task.destroy(); return; }
-  }
+  const done = await layoutPages(next);
+  if (done === "held") ui.deferred = true; // 排页面时作者开始选字：旧页面留着，写完再换
+  if (done !== true || next.stop()) { if (ui.task !== task) task.destroy(); return; }
   $("empty").hidden = true;
   document.body.dataset.build = buildId;
   document.body.dataset.view = view || "";
@@ -512,18 +537,30 @@ async function loadExtras(buildId, view) {
   await loadProgress();
 }
 
-async function fitScale(doc) {
-  const vp = (await doc.getPage(1)).getViewport({ scale: 1 });
-  const width = $("viewer").clientWidth;
+const calm = matchMedia("(prefers-reduced-motion: reduce)"); // 系统里关掉了动画
+const dpr = () => window.devicePixelRatio || 1;
+const clampScale = (s) => Math.min(4, Math.max(0.3, s));
+/** 让页面的宽度正好是整数个像素：画布不用再缩放，字才清楚。 */
+const crisp = (s, [w]) => Math.round(s * w * dpr()) / (w * dpr());
+
+/** 按现在的窗口决定：页边放不放便签、放多宽，随窗口适合宽度时用多大的比例。便签要换到另一边时返回 true。 */
+function fit(size) {
+  const was = `${ui.margins}${ui.twoSides}`;
+  const width = $("viewer").clientWidth, pages = $("pages");
   ui.margins = width >= 760;
-  $("pages").classList.toggle("no-margins", !ui.margins);
   const roomy = fulltext.notesOn() && width >= 1000; // 译文字多，页边放宽些
-  ui.twoSides = roomy && width >= 1300 && fulltext.twoColumn(); // 双栏稿：左栏的便签放左边，引线不穿过右栏
-  $("pages").classList.toggle("tr-wide", roomy && !ui.twoSides);
-  if (!ui.fit) return;
-  const side = ui.margins ? (roomy && !ui.twoSides ? 346 : 266) : 0; // 始终给页边批注留位置，写第一条批注时页面不跳动
-  const even = (width - 44 - 2 * side) / vp.width, most = ui.twoSides ? even : (width - 44 - side) / vp.width;
-  ui.scale = Math.min(1.6, Math.max(0.4, Math.floor(Math.max(even, Math.min(most, 1.25)) * 50) / 50)); // 两边对称放得下就让论文居中；会小到看不清时，先保证字够大
+  ui.twoSides = ui.twoColumn && width >= 1300; // 双栏稿：左栏的便签放左边，引线不穿过右栏
+  const least = roomy && !ui.twoSides ? 320 : 240, side = ui.margins ? least + 26 : 0; // 始终给页边批注留位置，写第一条批注时页面不跳动
+  if (ui.fit) {
+    const even = (width - 44 - 2 * side) / size[0], most = ui.twoSides ? even : (width - 44 - side) / size[0];
+    ui.scale = Math.min(1.6, Math.max(0.4, even, Math.min(most, 1.25))); // 两边对称放得下就让论文居中；会小到看不清时，先保证字够大
+  }
+  ui.scale = crisp(ui.scale, size);
+  const spare = Math.floor((width - 44 - ui.scale * size[0]) / 2) - 26;
+  pages.style.setProperty("--note-w", `${Math.max(least, Math.min(least + 100, spare))}px`);
+  pages.classList.toggle("no-margins", !ui.margins);
+  pages.classList.toggle("two-sides", ui.twoSides);
+  return was !== `${ui.margins}${ui.twoSides}`;
 }
 
 /** 视口中某一高度处是第几页的什么位置（PDF 坐标）；重新排布后回到同一处。 */
@@ -538,31 +575,45 @@ function restorePos(at) {
   if (info) $("viewer").scrollTop += info.el.getBoundingClientRect().top + at.y * info.scale - $("viewer").getBoundingClientRect().top - at.dy;
 }
 
-/** next：要换上的另一份 PDF。画好之前，页面和各处状态都还是旧的那份，期间照常能选字。返回 true 表示已换上，"held" 表示作者正在操作、没有换。 */
-async function layoutPages(dy = 0, next = null) {
-  const seq = ++ui.layoutSeq, doc = next ? next.doc : ui.doc, key = next ? next.key : ui.docKey;
-  await fitScale(doc);
-  const scale = ui.scale, infos = [];
-  for (let n = 1; n <= doc.numPages; n++) {
-    const page = await doc.getPage(n);
-    const vp = page.getViewport({ scale });
-    const div = el("div", { class: "page", "data-page": n });
-    div.style.width = `${vp.width}px`;
-    div.style.height = `${vp.height}px`;
-    div.style.setProperty("--scale-factor", scale);
-    const overlay = el("div", { class: "overlay" });
-    div.append(el("canvas"), el("div", { class: "textLayer" }), overlay);
-    const margin = ui.margins ? el("div", { class: "margin" }) : null;
-    const left = ui.margins && ui.twoSides ? el("div", { class: "margin left" }) : null;
-    const row = el("div", { class: "page-row" }, left, div, margin);
-    infos.push({ num: n, el: div, overlay, margin, left, row, scale, vp, size: [vp.width / scale, vp.height / scale], page, painted: null, rendered: false, textReady: false });
-  }
+/** 一页的元素。画布、文字层和标记都在 sheet 里，缩放时整张拉伸；便签在它外面，字的大小不变。 */
+function newPage(num, page) {
+  const { width, height } = page.getViewport({ scale: 1 });
+  const canvas = el("canvas"), text = el("div", { class: "textLayer" }), overlay = el("div", { class: "overlay" });
+  const sheet = el("div", { class: "sheet" }, canvas, text, overlay), div = el("div", { class: "page", "data-page": num }, sheet);
+  const left = el("div", { class: "margin left" }), margin = el("div", { class: "margin" }), leaders = document.createElementNS(SVGNS, "svg");
+  leaders.classList.add("leaders");
+  return { num, page, size: [width, height], el: div, sheet, canvas, text, overlay, left, margin, leaders, row: el("div", { class: "page-row" }, left, div, margin, leaders),
+    scale: 1, base: 0, paintedAt: 0, painting: null, rendered: false, textReady: false, notes: [] };
+}
+
+/** 按现在的比例定这一页的大小。live：手还没停，画好的整张先拉伸着用；停下来才换成新的尺寸。 */
+function sizePage(p, live = false) {
+  const s = p.scale = ui.scale, [w, h] = p.size.map((v) => `${Math.round(v * s * dpr()) / dpr()}px`);
+  p.el.style.width = w;
+  p.el.style.height = h;
+  p.sheet.style.transform = live && s !== p.base ? `scale(${s / p.base})` : "";
+  if (live) return;
+  p.base = s;
+  p.sheet.style.width = w;
+  p.sheet.style.height = h;
+  p.el.style.setProperty("--scale-factor", s);
+}
+
+/** 只在换了 PDF 时重建页面。画好之前，页面和各处状态都还是旧的那份，期间照常能选字。返回 true 表示已换上，"held" 表示作者正在操作、没有换。 */
+async function layoutPages(next) {
+  const seq = ++ui.layoutSeq, { doc, key } = next, infos = [];
+  for (let n = 1; n <= doc.numPages; n++) infos.push(newPage(n, await doc.getPage(n)));
+  const probe = infos.length > 2 ? infos.slice(1, 3) : infos; // 首页常常只有题名和摘要
+  await Promise.all(probe.map(sideLines));
+  ui.twoColumn = twoColumns(probe.flatMap((p) => p.side));
+  fit(infos[0].size);
+  for (const p of infos) sizePage(p);
   const from = (viewPos() || ui.resume)?.num || 1; // 先画好即将看到的页面再换上，避免闪白；文字层也先备好，换上后马上就能选字
   await Promise.all(infos.filter((p) => p.num >= from && p.num <= from + 1).map((p) => renderPage(p).catch(() => { p.rendered = false; })));
-  if (seq !== ui.layoutSeq || (next ? next.stop() : doc !== ui.doc)) return false; // 期间又重新排布
-  if (next && ui.docKey && hold()) return "held";
-  next?.enter();
-  const at = viewPos(dy) || ui.resume;
+  if (seq !== ui.layoutSeq || next.stop()) return false; // 期间又换了别的
+  if (ui.docKey && hold()) return "held";
+  next.enter();
+  const at = viewPos() || ui.resume, old = ui.pages;
   ui.resume = null;
   ui.observer?.disconnect();
   ui.observer = new IntersectionObserver(onPageVisible, { root: $("viewer"), rootMargin: "800px 0px" });
@@ -570,29 +621,145 @@ async function layoutPages(dy = 0, next = null) {
   const swapped = ui.pagesKey !== key;
   ui.pagesKey = key;
   $("empty").hidden = true;
-  const refocus = focusMark();
+  const refocus = focusMark(), shown = old.filter((p) => p.paintedAt && onScreen(p));
+  for (const p of infos) if (p.scale !== ui.scale) sizePage(p); // 画的时候又缩放了
   $("pages").replaceChildren(...infos.map((p) => p.row));
   restorePos(at);
   for (const p of infos) ui.observer.observe(p.el);
-  $("zoom-label").textContent = `${Math.round(scale * 100)}%`;
   hideChangePop();
   renderOverlays();
   refocus();
+  dissolve(shown);
+  repaint();
   if (ui.draft) placeComposer();
+  align();
+  showZoom();
   updatePageLabel();
+  showBack();
   if (swapped) fulltext.docChanged();
   return true;
 }
 
+/** 换上新排好的页面时，旧的那几页在原处淡出：看得出是哪几个字变了，而不是整页闪一下。 */
+function dissolve(old) {
+  if (calm.matches) return;
+  for (const p of old) {
+    const now = ui.pages.find((q) => q.num === p.num);
+    if (!now?.paintedAt) continue;
+    p.canvas.className = "ghost";
+    now.el.append(p.canvas);
+    vanish(p.canvas);
+  }
+}
+
+const onScreen = (p, more = 0) => {
+  const b = p.el.getBoundingClientRect(), v = $("viewer").getBoundingClientRect();
+  return b.bottom > v.top - more && b.top < v.bottom + more;
+};
+
+// ---------- 缩放和改变栏宽：页面不重建，每一帧都跟手，停下来再画清楚 ----------
+/** 记住视口里这一点指着论文的哪里；版面变了之后调用返回的函数，把它放回原处。 */
+function pin(x, y) {
+  const p = ui.pages.find((q) => q.el.getBoundingClientRect().bottom > y) || ui.pages.at(-1), v = $("viewer");
+  const b = p.el.getBoundingClientRect(), px = (x - b.left) / p.scale, py = (y - b.top) / p.scale;
+  return () => {
+    const n = p.el.getBoundingClientRect();
+    v.scrollTop += n.top + py * p.scale - y;
+    v.scrollLeft += n.left + px * p.scale - x;
+  };
+}
+
+/** 视口里默认盯着的地方：中间偏上，正在读的那几行。 */
+function gaze() {
+  const v = $("viewer").getBoundingClientRect();
+  return [v.left + v.width / 2, v.top + v.height / 3];
+}
+
+let settling = 0;
+/** 这一帧的大小变了：画好的页面先拉伸，便签和纸条跟着走。 */
+function stretch(put) {
+  hideLineAdd();
+  showObjectHover(null, null);
+  $("pages").classList.add("live");
+  for (const p of ui.pages) sizePage(p, true);
+  put();
+  arrangeAll(ui.pages.filter(onScreen));
+  replaceSlip();
+  align();
+  showZoom();
+  clearTimeout(settling);
+  settling = setTimeout(settle, 120);
+}
+
+function settle() {
+  if (!ui.pages.length) return;
+  const put = pin(...gaze()), moved = fit(ui.pages[0].size);
+  for (const p of ui.pages) sizePage(p);
+  put();
+  if (moved) drawPages(ui.pages);
+  else { for (const p of ui.pages) measure(p); arrangeAll(ui.pages); }
+  replaceSlip();
+  drawRuler();
+  align();
+  void $("pages").offsetHeight; // 先按没有动画的样子定下来，再放开
+  $("pages").classList.remove("live");
+  showZoom();
+  updatePageLabel();
+  repaint();
+}
+
+/** 可用的宽度变了（窗口、侧栏、译文开关）：重新适合，正在读的那几行不动。 */
+function refit() {
+  if (!ui.pages.length || glass.frame) return;
+  const put = pin(...gaze());
+  if (fit(ui.pages[0].size)) drawPages(ui.pages);
+  else for (const p of ui.pages) if (onScreen(p)) measure(p);
+  stretch(put);
+}
+
+/** 放大缩小：每一帧向目标靠近一点，指着的地方不动。 */
+const glass = { frame: 0, to: 0, at: 0, put: null, x: 0, y: 0 };
+function zoomTo(to, x, y) {
+  if (!ui.pages.length) return;
+  if (!glass.frame) Object.assign(glass, { put: null, at: performance.now() });
+  if (!glass.put || Math.hypot(x - glass.x, y - glass.y) > 3) Object.assign(glass, { put: pin(x, y), x, y });
+  glass.to = crisp(clampScale(to), ui.pages[0].size);
+  if (!ui.fit) store.set("zoom", glass.to);
+  glass.frame ||= requestAnimationFrame(zoomStep);
+}
+
+function zoomStep(now) {
+  const k = 1 - Math.exp(-Math.max(1, now - glass.at) / 42), there = calm.matches || Math.abs(Math.log(glass.to / ui.scale)) < 0.003;
+  glass.at = now;
+  ui.scale = there ? glass.to : ui.scale * (glass.to / ui.scale) ** k;
+  stretch(glass.put);
+  glass.frame = there ? 0 : requestAnimationFrame(zoomStep);
+}
+
+const ZOOMS = [0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1, 1.1, 1.25, 1.4, 1.6, 1.8, 2, 2.3, 2.6, 3, 3.5, 4];
+/** dir：1 放大一档，-1 缩小一档，0 适合宽度。 */
+function zoom(dir) {
+  if (!ui.pages.length) return;
+  const from = glass.frame ? glass.to : ui.scale;
+  ui.fit = !dir;
+  if (dir) return zoomTo((dir > 0 ? ZOOMS.find((z) => z > from * 1.02) : ZOOMS.findLast((z) => z < from * 0.98)) || from, ...gaze());
+  const now = ui.scale;
+  store.set("zoom", null);
+  fit(ui.pages[0].size);
+  const to = ui.scale;
+  ui.scale = now;
+  zoomTo(to, ...gaze());
+}
+
+function showZoom() { $("zoom-label").textContent = `${Math.round((glass.frame ? glass.to : ui.scale) * 100)}%`; }
+
+// ---------- 画页面 ----------
 function onPageVisible(entries) {
   for (const e of entries) {
     const info = ui.pages.find((p) => p.el === e.target);
     if (info && !e.isIntersecting) releaseFar();
-    if (!info || !e.isIntersecting || info.rendered) continue;
-    renderPage(info).catch((err) => {
-      if (err?.name === "RenderingCancelledException" || !ui.pages.includes(info)) return;
-      console.error(err);
-    });
+    if (!info || !e.isIntersecting) continue;
+    (info.rendered ? paint(info) : renderPage(info)).catch((err) => { if (ui.pages.includes(info)) console.error(err); });
   }
 }
 
@@ -601,35 +768,47 @@ function releaseFar() {
   const cur = currentPage()?.num || 1;
   for (const p of ui.pages) {
     if (!p.textReady || Math.abs(p.num - cur) <= 8) continue;
-    p.el.querySelector("canvas").width = 0;
-    p.el.querySelector(".textLayer").replaceChildren();
-    p.lines = null;
-    Object.assign(p, { painted: null, rendered: false, textReady: false });
+    p.painting?.task.cancel();
+    p.canvas.width = 0;
+    p.text.replaceChildren();
+    p.lines = p.words = p.memo = null;
+    Object.assign(p, { painting: null, paintedAt: 0, rendered: false, textReady: false });
     delete p.el.dataset.rendered;
     p.page.cleanup();
   }
 }
 
-function paintPage(info) {
-  if (info.painted) return info.painted;
-  const dpr = window.devicePixelRatio || 1;
-  const canvas = info.el.querySelector("canvas");
-  canvas.width = Math.floor(info.vp.width * dpr);
-  canvas.height = Math.floor(info.vp.height * dpr);
-  info.painted = info.page.render({ canvasContext: canvas.getContext("2d"), viewport: info.vp,
-    transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : null }).promise;
-  return info.painted;
+/** 按现在的比例画一页。先画在另一张画布上，画好再换，中间不闪白。 */
+async function paint(p) {
+  if (p.paintedAt === p.base) return;
+  if (p.painting?.at === p.base) return p.painting.done;
+  p.painting?.task.cancel();
+  const at = p.base, canvas = el("canvas");
+  [canvas.width, canvas.height] = p.size.map((v) => Math.round(v * at * dpr()));
+  const task = p.page.render({ canvasContext: canvas.getContext("2d"), viewport: p.page.getViewport({ scale: at * dpr() }) });
+  const mine = p.painting = { at, task, done: task.promise.then(() => {
+    if (p.painting !== mine) return;
+    p.canvas.replaceWith(canvas);
+    p.canvas.width = 0;
+    Object.assign(p, { canvas, paintedAt: at, painting: null });
+  }, (e) => { if (e?.name !== "RenderingCancelledException") throw e; }) };
+  return mine.done;
+}
+
+/** 缩放之后：先画看得见的，再画快要看见的；其余的等滚到时再画。 */
+async function repaint() {
+  for (const more of [0, 800]) await Promise.all(ui.pages.filter((p) => p.rendered && p.paintedAt !== p.base && onScreen(p, more)).map((p) => paint(p).catch(() => {})));
 }
 
 async function renderPage(info) {
   info.rendered = true;
-  await paintPage(info);
-  await new pdfjsLib.TextLayer({ textContentSource: info.page.streamTextContent(),
-    container: info.el.querySelector(".textLayer"), viewport: info.vp }).render();
-  info.textReady = true;
+  await paint(info);
+  await new pdfjsLib.TextLayer({ textContentSource: info.page.streamTextContent(), container: info.text, viewport: info.page.getViewport({ scale: info.base }) }).render();
+  Object.assign(info, { textReady: true, memo: null });
   info.el.dataset.rendered = "1";
+  linksIn(info);
   if (!ui.pages.includes(info)) return;
-  drawPage(info); // 文本层就绪后才能标出改动中的具体文字
+  drawPages([info]); // 文本层就绪后才能标出改动中的具体文字
   if (!$("find-bar").hidden) showHit(info.num === find.current()?.page);
 }
 
@@ -657,6 +836,11 @@ function showSection() {
 
 // ---------- 章节和进度 ----------
 const SEC = { changed: "定稿后又改过", empty: "还没写" };
+/** 依次看这几条批注：再点一次就到下一条。 */
+function visit(ids) {
+  if (narrow()) showLeft(false);
+  select(ids[(ids.indexOf(ui.active) + 1) % ids.length], { scrollDoc: true, scrollList: true, note: sideHidden() });
+}
 
 async function loadProgress() {
   if (!ui.loaded) return;
@@ -667,9 +851,10 @@ async function loadProgress() {
   renderOutline();
 }
 
+/** 照论文目录的样子：编号、标题、点线、字数。标题右上角的小字是批注，最右边是定稿的印。 */
 function renderOutline() {
   const p = ui.progress, list = $("out-list"), at = ui.secAt, focused = list.contains(document.activeElement) ? document.activeElement.dataset.key : null;
-  const go = (page, y) => { if (!page) return; if (narrow()) showLeft(false); goTo(page, y || 0); };
+  const go = (page, y, x) => { if (!page) return; if (narrow()) showLeft(false); goTo(page, y || 0, 0, true); flash(page, y || 0, x); };
   const same = (a, b) => a.file === b.file && a.line === b.line;
   const secs = p?.sections || [];
   $("out-sum").textContent = "";
@@ -680,48 +865,238 @@ function renderOutline() {
     $("out-bar").replaceChildren(...secs.filter((s) => s.state !== "heading").map((s) => el("i", { class: `s-${s.state}`, style: `flex-grow:${Math.max(s.words, p.words / 60, 1)}` })));
   }
   const row = (o, i, s) => {
-    const key = s ? s.id : `h${i}`, state = s && s.state !== "heading" ? s.state : null;
-    const chip = (cls, text, title, run) => el("button", { type: "button", class: `link ${cls}`, text, title, "data-key": `${key}:${cls}`, onclick: run });
-    const first = (ids) => () => { if (narrow()) showLeft(false); setTab("comments"); select(ids[0], { scrollDoc: true, scrollList: true, note: sideHidden() }); };
-    const facts = !state ? [] : [
-      SEC[state] ? el("span", { class: "where", text: SEC[state] }) : null,
-      s.comments.length ? chip("c-open", `${s.comments.length} 条批注待处理`, "跳到第一条", first(s.comments)) : null,
-      s.review.length ? chip("c-review", `${s.review.length} 条等你确认`, "跳到第一条", first(s.review)) : null].filter(Boolean);
-    return el("li", { class: state ? `sec s-${state}` : s ? "sec" : "sub", style: `--in:${Math.max(0, (o?.level ?? s.level) - 1)}` },
+    const key = s ? s.id : `h${i}`, state = s && s.state !== "heading" ? s.state : null, title = o?.title || s.title, level = o?.level ?? s.level;
+    const jump = () => (o ? go(o.page, o.y, o.x) : go(s.page, s.y));
+    const count = (cls, ids, what) => (state && ids.length ? ["\u2060", el("button", { type: "button", class: `out-n ${cls}`, text: ids.length, title: `${ids.length} 条批注${what}，点一下跳过去`, // 前面的字符不让条数单独折到下一行
+      "aria-label": `${title}：${ids.length} 条批注${what}`, "data-key": `${key}:${cls}`, onclick: () => visit(ids) })] : []);
+    const since = state === "final" && ui.stamped?.id === s.id ? Math.round(performance.now() - ui.stamped.at) : 1e4; // 刚盖上的：列表重画时接着动，不从头来
+    const mark = state ? el("button", { type: "button", class: `out-final${since < 340 ? " stamp" : ""}`, style: since < 340 ? `--since:-${since}ms` : null, "data-key": `${key}:final`, "aria-pressed": String(state === "final"), "aria-label": `定稿：${s.title}`,
+      title: state === "final" ? "已定稿，点一下取消" : state === "changed" ? "定稿后又改过，点一下再次定稿" : "标为定稿：AI 只在批注要求时才改这一节；之后有改动会提醒", onclick: () => setFinal(s, state !== "final") }, seal("ding")) : null;
+    return el("li", { class: `${state ? `sec s-${state}` : s ? "sec" : "sub"}${level ? "" : " chap"}`, style: `--in:${Math.max(0, level - 1)}` },
       el("div", { class: "out-row" },
-        state ? el("button", { type: "button", class: "out-final", "data-key": `${key}:final`, "aria-pressed": String(state === "final"), "aria-label": `定稿：${s.title}`,
-          title: state === "final" ? "已定稿，点一下取消" : state === "changed" ? "定稿后又改过，点一下再次定稿" : "标为定稿：AI 只在批注要求时才改这一节；之后有改动会提醒", onclick: () => setFinal(s, state !== "final") }, icon("check")) : null,
-        el("button", { type: "button", class: "out-go", title: o?.title || s.title, "data-at": i, "data-key": key, "aria-current": String(i === at), onclick: () => (o ? go(o.page, o.y) : go(s.page, s.y)) },
-          el("span", { class: "out-name", text: o?.title || s.title }), state ? el("span", { class: "where", text: `${s.words.toLocaleString()} ${p.unit}` }) : null)),
-      facts.length ? el("div", { class: "out-facts" }, ...facts) : null,
+        el("div", { class: `out-text${o?.no ? "" : " plain"}` }, el("span", { class: "out-in" },
+          el("span", { class: "out-go", role: "link", tabindex: "0", "data-at": i, "data-key": key, "aria-current": String(i === at), onclick: jump, onkeydown: (ev) => { if (ev.key === "Enter") jump(); } },
+            o?.no ? el("span", { class: "out-no", text: o.no }) : null, el("span", { class: "out-name", text: title })),
+          ...count("c-open", s?.comments, "待处理"), ...count("c-review", s?.review, "等你确认"))),
+        state ? el("span", { class: "out-end" }, mark, el("span", { class: "out-words", text: s.words.toLocaleString(), title: `${s.words.toLocaleString()} ${p.unit}` })) : null),
+      SEC[state] ? el("div", { class: "out-facts where", text: SEC[state] }) : null,
       state && s.gaps.length ? el("ul", { class: "out-gaps" }, ...s.gaps.map((g, k) => el("li", {},
         el("button", { type: "button", class: "link", "data-key": `${key}:g${k}`, text: `缺：${g.text}`, title: `${place(g.file, g.line)}${g.page ? "，点一下跳过去" : ""}`, disabled: !g.page, onclick: () => go(g.page, g.y) })))) : null);
   };
   const rows = secs.filter((s) => !ui.outline.some((o) => same(o, s))).map((s) => row(null, -2, s)); // 摘要，以及没有排进 PDF 的
   rows.push(...ui.outline.map((o, i) => row(o, i, secs.find((s) => same(o, s)))));
-  if (p?.general) rows.push(el("li", { class: "sub" }, el("div", { class: "out-facts where", text: `另有 ${p.general} 条批注不属于某一节` })));
+  if (p?.general) rows.push(el("li", { class: "where", text: `另有 ${p.general} 条批注不属于某一节` }));
   if (!rows.length) rows.push(el("li", { class: "where", text: ui.loaded ? "这份稿件没有章节标题。" : "编译后，这里列出各节的字数和待办。" }));
   list.replaceChildren(...rows);
   if (focused) [...list.querySelectorAll("[data-key]")].find((n) => n.dataset.key === focused)?.focus({ focusVisible: false });
 }
 
+/** 先把印盖上，再存。 */
 async function setFinal(s, on) {
-  try {
-    await api("/api/progress/final", { id: s.id, on });
-    await loadProgress();
-  } catch (e) { fail(e); }
+  const p = ui.progress;
+  ui.stamped = on ? { id: s.id, at: performance.now() } : null;
+  p.final += on ? 1 : -1;
+  s.state = on ? "final" : "clean";
+  renderOutline();
+  await api("/api/progress/final", { id: s.id, on }).catch(fail);
+  await loadProgress().catch(() => {});
 }
 
-/** 滚动到某页的某个高度（PDF 坐标），放在视口的指定比例处。 */
-function goTo(num, y = 0, ratio = 0, smooth = false) {
+/** 某页的某个高度（PDF 坐标）放在视口的指定比例处时，应当滚到哪里。 */
+function scrollFor(info, y = 0, ratio = 0) {
+  const v = $("viewer"), vb = v.getBoundingClientRect();
+  return v.scrollTop + info.el.getBoundingClientRect().top + y * info.scale - vb.top - Math.max(16, vb.height * ratio);
+}
+
+/** 滚动到某页的某个高度，放在视口的指定比例处。mark：点的是这一页上的哪一块，回来时亮一下。 */
+function goTo(num, y = 0, ratio = 0, smooth = false, mark = null) {
   const info = ui.pages.find((p) => p.num === num);
   if (!info) return;
-  const viewer = $("viewer"), vb = viewer.getBoundingClientRect();
-  viewer.scrollBy({ top: info.el.getBoundingClientRect().top + y * info.scale - vb.top - Math.max(16, vb.height * ratio), behavior: smooth ? "smooth" : "auto" });
+  const to = scrollFor(info, y, ratio);
+  depart(to, mark);
+  if (smooth) return glide(to);
+  still();
+  $("viewer").scrollTop = to;
+}
+
+let gliding = 0, landing = 0; // 页面正在滑动；滑到哪里停
+/** 滑过去：远的先跳到附近，只滑最后一屏，看得出是往上还是往下。滚轮、鼠标一动就停。 */
+function glide(to) {
+  const v = $("viewer"), end = Math.max(0, Math.min(v.scrollHeight - v.clientHeight, to)), way = end - v.scrollTop, most = v.clientHeight * 0.8;
+  still();
+  landing = end;
+  if (calm.matches || Math.abs(way) < 2) { v.scrollTop = end; return; }
+  const from = Math.abs(way) > most ? end - Math.sign(way) * most : v.scrollTop, ms = 160 + (120 * Math.abs(end - from)) / most, start = performance.now();
+  (function step(now) {
+    const t = Math.min(1, Math.max(0, (now - start) / ms));
+    v.scrollTop = from + (end - from) * (1 - (1 - t) ** 3);
+    gliding = t < 1 ? requestAnimationFrame(step) : 0;
+  })(start);
+}
+const still = () => { cancelAnimationFrame(gliding); gliding = 0; };
+
+/** 到了地方，那一行亮一下，眼睛不用找。 */
+async function flash(num, y, x = 0) {
+  const info = ui.pages.find((p) => p.num === num);
+  for (let i = 0; i < 25 && info && !info.textReady; i++) await new Promise((r) => setTimeout(r, 60));
+  if (!info?.textReady || !ui.pages.includes(info)) return;
+  const far = (l) => l.y0 - y + Math.abs(l.x0 - x) / 2, l = linesOf(info).filter((q) => q.y1 > y + 2).sort((a, b) => far(a) - far(b))[0];
+  if (!l) return;
+  const b = box("flash", [l.x0 - 5, l.y0 - 2, l.x1 + 5, l.y1 + 2]);
+  info.sheet.append(b);
+  vanish(b);
+}
+
+const flashBox = (info, rect) => { const b = box("flash", rect); info.sheet.append(b); vanish(b); };
+
+// ---------- 跳走之后还能回来：记进浏览器的历史，Alt+←、鼠标侧键和页码旁的按钮都能用 ----------
+let trip = null; // 这一程 { at：从哪里出发, num：那时在第几页, top：滚到哪, to：刚跳到哪, kept：记下了没有 }
+let hop = history.state?.hop || 0; // 现在是历史里的第几处
+const stops = []; // 每一处滚到了哪里
+/** 将要跳到 to。自己滚动过，就算新的一程；接连跳了好几处，回去时一步回到出发的地方。 */
+function depart(to, mark = null) {
+  const v = $("viewer");
+  if (!trip || mark || (!gliding && Math.abs(v.scrollTop - trip.to) > 60)) trip = { at: { ...viewPos(), mark }, num: currentPage()?.num, top: v.scrollTop, kept: false };
+  trip.to = Math.max(0, Math.min(v.scrollHeight - v.clientHeight, to));
+  if (trip.kept || Math.abs(trip.to - trip.top) < v.clientHeight * 0.6) return; // 就在旁边，不算离开
+  trip.kept = true;
+  const root = ui.projectRoot;
+  stops.length = hop;
+  stops[hop] = trip.at;
+  history.replaceState({ ...history.state, root, hop, at: trip.at }, "");
+  const there = ui.pages.findLast((p) => p.row.offsetTop <= trip.to + v.clientHeight / 3)?.num;
+  history.pushState({ root, hop: ++hop, from: trip.num, same: there === trip.num }, "");
+  showBack();
+}
+
+function showBack() {
+  const s = history.state, on = !!s?.from && s.root === ui.projectRoot;
+  $("btn-back").hidden = !on;
+  if (on) $("back-label").textContent = s.same ? "返回" : `第 ${s.from} 页`; // 同一页里跳的，写“第 1 页”看不出是去哪
+  align();
+}
+
+function onTravel({ state: s }) {
+  if (ui.pages.length) stops[hop] = { ...viewPos(), mark: stops[hop]?.mark }; // 再前进时还回到这里
+  hop = s?.hop || 0;
+  trip = null;
+  showBack();
+  const at = s?.root === ui.projectRoot && (stops[hop] || s.at), info = at && (ui.pages.find((p) => p.num === at.num) || ui.pages.at(-1));
+  if (!info) return;
+  unpeek();
+  hideChangePop();
+  const v = $("viewer");
+  glide(v.scrollTop + info.el.getBoundingClientRect().top + at.y * info.scale - v.getBoundingClientRect().top - at.dy);
+  if (at.mark) flashBox(info, at.mark); // 刚才点的是哪一个
+}
+
+// ---------- 论文自带的链接：指到引用、图表公式、章节号上，先看一眼那里；点一下过去 ----------
+function linksIn(info) {
+  if (!info.links) {
+    info.links = [];
+    info.page.getAnnotations().then((xs) => { info.links = linkAreas(xs, info.page.getViewport({ scale: 1 })); }).catch(() => {});
+  }
+  return info.links;
+}
+const linkAt = (info, [x, y]) => linksIn(info).find(({ rect: r }) => x >= r[0] - 1 && x <= r[2] + 1 && y >= r[1] - 1 && y <= r[3] + 1) || null;
+
+/** 链接指着哪里：{ info, rect }；rect 是那里的内容占的一块。 */
+async function whither(link) {
+  const doc = ui.doc, d = typeof link.dest === "string" ? await doc.getDestination(link.dest) : link.dest;
+  if (!Array.isArray(d)) return null;
+  const n = typeof d[0] === "number" ? d[0] : await doc.getPageIndex(d[0]), info = doc === ui.doc && ui.pages[n];
+  if (!info) return null;
+  await sideLines(info);
+  return { info, rect: excerpt(info.side, link.dest, destPoint(d, info.page.getViewport({ scale: 1 })), ui.objects.filter((o) => o.page === info.num), info.size) };
+}
+
+const inFull = ({ info, rect: r }) => {
+  const b = info.el.getBoundingClientRect(), v = $("viewer").getBoundingClientRect();
+  return b.top + r[1] * info.scale > v.top && b.top + r[3] * info.scale < v.bottom;
+};
+
+const peek = { link: null, marks: [], timer: 0, seq: 0 };
+/** 指到链接上：先划出来，稍停一下再给看；正看着一处时移到旁边另一条，马上换。 */
+function pointLink(info, link) {
+  if (peek.link === link) return;
+  const open = !$("peek").hidden;
+  unpeek();
+  if (!link) return;
+  const hot = box("link-hot", link.rect);
+  info.overlay.append(hot);
+  Object.assign(peek, { link, marks: [hot], timer: setTimeout(() => showPeek(info, link).catch(() => {}), open ? 0 : 160) });
+}
+
+function unpeek() {
+  clearTimeout(peek.timer);
+  for (const n of peek.marks) n.remove();
+  Object.assign(peek, { link: null, marks: [], seq: peek.seq + 1 });
+  $("peek").hidden = true;
+}
+
+/** 把那里的内容裁一小块，放在链接旁边；那里就在眼前时，直接标亮。 */
+async function showPeek(info, link) {
+  const seq = peek.seq, pop = $("peek"), v = $("viewer"), s = info.scale, to = link.url ? null : await whither(link);
+  if (seq !== peek.seq || !(to || link.url)) return;
+  if (to && inFull(to)) {
+    const b = box("link-to", to.rect);
+    to.info.overlay.append(b);
+    peek.marks.push(b);
+    return;
+  }
+  const vb = v.getBoundingClientRect(), pb = info.el.getBoundingClientRect(), r = link.rect;
+  const above = pb.top + r[1] * s - vb.top - 18, below = vb.bottom - pb.top - r[3] * s - 18; // 链接上下各有多高的地方
+  if (to) {
+    const [x0, y0, x1, y1] = to.rect, z = Math.min(s, Math.min(760, v.clientWidth - 24) / (x1 - x0), Math.min(480, Math.max(above, below) - 30) / (y1 - y0));
+    const canvas = await cut(to.info, to.rect, z);
+    if (seq !== peek.seq) return;
+    pop.replaceChildren(canvas, el("span", { class: "where", text: `第 ${to.info.num} 页` }));
+  } else pop.replaceChildren(el("span", { class: "peek-url", text: link.url }), el("span", { class: "where", text: "点一下，在新标签页打开" }));
+  pop.hidden = false;
+  const w = pop.offsetWidth, h = pop.offsetHeight, x = pb.left + r[0] * s - vb.left - Math.min(40, w * 0.12);
+  pop.style.left = `${Math.max(8, Math.min(v.clientWidth - w - 8, x)) + v.scrollLeft}px`;
+  pop.style.top = `${pb.top - vb.top + v.scrollTop + (below >= h || below >= above ? r[3] * s + 9 : r[1] * s - 9 - h)}px`;
+}
+
+/** 页面的一小块。已经画好的直接裁，没画过的现画。 */
+async function cut(info, [x0, y0, x1, y1], z) {
+  const k = z * dpr(), [w, h] = [Math.round((x1 - x0) * k), Math.round((y1 - y0) * k)], canvas = el("canvas", { width: w, height: h, style: `width:${w / dpr()}px;height:${h / dpr()}px` });
+  const g = canvas.getContext("2d");
+  if (info.paintedAt === info.scale && z === info.scale) g.drawImage(info.canvas, Math.round(x0 * k), Math.round(y0 * k), w, h, 0, 0, w, h);
+  else {
+    await info.page.render({ canvasContext: g, viewport: info.page.getViewport({ scale: k, offsetX: -x0 * k, offsetY: -y0 * k }) }).promise;
+    if (!info.rendered) info.page.cleanup();
+  }
+  return canvas;
+}
+
+async function follow(info, link) {
+  unpeek();
+  if (link.url) return void window.open(link.url, "_blank", "noopener");
+  const to = await whither(link);
+  if (!to) return;
+  if (!inFull(to)) goTo(to.info.num, to.rect[1], 0.22, true, link.rect);
+  flashBox(to.info, to.rect);
 }
 
 // ---------- PDF 上的标记 ----------
-function renderOverlays() {
+const owed = new Set(); // 还没重画的几处；"*" 是全部
+let drawn = null, hushed = false;
+/** 这些变了，每一页都要重画。 */
+const inputs = () => [ui.cmp?.data, ui.pages, ui.loaded, ui.view, ui.viewPos, ui.viewCmp, ui.objects, ui.margins, ui.twoSides, ui.scale, showNotes(), showMarks(), fulltext.notesOn(), $("show-closed").checked];
+/** 接下来马上还要画一遍：这一遍先记着，到时一起画。 */
+const hush = (fn) => { hushed = true; try { return fn(); } finally { hushed = false; } };
+
+/** 这几处批注、修改画在哪几页，或者将要画在哪几页。 */
+function pagesOf(ids) {
+  const want = new Set(ids), nums = new Set();
+  for (const h of hunks()) if (want.has(h.id)) for (const p of posOf(h)) nums.add(p.page);
+  for (const c of comments()) if (want.has(c.id)) for (const n of [spots().get(c.id)?.page, startOf(c)?.page, c.anchor?.page, c.anchor?.page + 1]) nums.add(n); // 句子可能跨到下一页
+  return ui.pages.filter((p) => nums.has(p.num) || ids.some((id) => p.exact?.has(id) || p.bars?.some((b) => b.h.id === id)));
+}
+
+/** 重画页面上的批注和修改。ids：只有这几处变了（例如换了选中的），别的页不动；内容变了的批注总会一起重画。 */
+function renderOverlays(ids = null) {
   if (!ui.state) return;
   // 没有页边批注时页面居中，不在右边空出一片
   const bare = !fulltext.notesOn() && !pageComments().some((c) => c.anchor?.page && c.anchor.rects?.length);
@@ -730,23 +1105,71 @@ function renderOverlays() {
     hideChangePop();
     if (ui.draft) placeComposer();
   }
-  for (const info of ui.pages) drawPage(info);
+  const from = inputs(), whole = !ids || !drawn || owed.has("*") || from.some((x, i) => x !== drawn.from[i]);
+  const pages = whole ? ui.pages : pagesOf([...ids, ...owed, ...changedIds(drawn.comments, comments())]);
+  owed.clear();
+  drawn = { from, comments: comments() };
+  if (whole || pages.length) drawPages(pages);
 }
 
-function drawPage(info) {
-  if (hoverBox?.parentElement === info.el) showObjectHover(null, null);
+/** 重画这几页的标记和便签。量高度、排位置各自放在一起做，不来回重排版面。 */
+function drawPages(pages) {
+  pointAt(null);
+  const seen = new Set(pages.filter((p) => onScreen(p)));
+  for (const p of pages) { drawMarks(p); fillNotes(p, seen.has(p)); }
+  for (const p of pages) measure(p);
+  arrangeAll(pages);
+  drawRuler();
+  readStarts();
+}
+
+/** 滚动条旁的位置图：整篇里哪些地方有批注和修改，点一下就过去。 */
+function drawRuler() {
+  const v = $("viewer"), high = v.scrollHeight, seen = new Set(), out = [];
+  const put = (id, cls, page, y, title) => {
+    const p = ui.pages[page - 1], at = p ? (p.row.offsetTop + y * p.scale) / high : 0, slot = `${cls}${Math.round((at * v.clientHeight) / 4)}`, now = ui.active === id;
+    if (!p || (seen.has(slot) && !now)) return; // 挤在一起的只画一道
+    seen.add(slot);
+    out.push(el("i", { class: `${cls}${now ? " now" : ""}`, style: `top:${(at * 100).toFixed(2)}%`, title, onclick: () => select(id, { scrollDoc: true, scrollList: true, note: sideHidden() }) }));
+  };
+  if (ui.pages.length && high > v.clientHeight + 40) {
+    for (const [x, cls, title] of [...(showNotes() ? openComments().map((c) => [c, "note", c.body.slice(0, 60)]) : []), ...(showMarks() ? pendingHunks().map((h) => [h, "chg", "修改"]) : [])]) {
+      const at = startOf(x);
+      if (at) put(x.id, cls, at.page, at.rect[1], title);
+    }
+  }
+  $("ruler").replaceChildren(...out);
+}
+
+/** 顶栏中间的页码和缩放，跟论文在一条中线上。 */
+function align() {
+  const nav = $("nav-box"), v = $("viewer"), page = ui.pages[0]?.el, [a, b] = [nav.previousElementSibling, nav.nextElementSibling], least = $("btn-back").hidden ? 8 : 32;
+  let dx = 0;
+  if (page && a.offsetWidth + b.offsetWidth > 40) {
+    const r = page.getBoundingClientRect(), mid = r.width > v.clientWidth ? v.getBoundingClientRect().left + v.clientWidth / 2 : (r.left + r.right) / 2;
+    dx = Math.round(Math.max(least - a.offsetWidth, Math.min(b.offsetWidth - 8, mid - nav.offsetLeft - nav.offsetWidth / 2)));
+  }
+  a.style.transform = nav.style.transform = dx ? `translateX(${dx}px)` : "";
+  a.classList.toggle("tight", a.offsetWidth + dx < 104); // “回到第 N 页”放得下就带上页码
+}
+
+function drawMarks(info) {
+  if (hoverBox?.parentElement === info.sheet) showObjectHover(null, null);
   info.overlay.replaceChildren();
-  for (const m of fulltext.marks(info.num)) info.overlay.append(box(info, m.one ? "tr-mark one" : "tr-mark", m.rect));
+  for (const m of fulltext.marks(info.num)) info.overlay.append(box(m.one ? "tr-mark one" : "tr-mark", m.rect));
   info.trNotes = fulltext.notes(info.num);
-  for (const n of info.trNotes) for (const r of n.rects) info.overlay.append(box(info, `tr-spot ${n.para ? "para" : "one"}${info.left && fulltext.inLeft(r, info.size[0]) ? " left" : ""}`, r, { "data-id": n.id }));
+  for (const n of info.trNotes) for (const r of n.rects) info.overlay.append(box(`tr-spot ${n.para ? "para" : "one"}${onLeft(info, r) ? " left" : ""}`, r, { "data-id": n.id }));
   drawChanges(info);
   drawComments(info);
-  drawBalloons(info);
 }
 
-function box(info, cls, rect, attrs = {}) {
+/** 这处文字在左栏，便签放左页边。 */
+const inLeftColumn = (info, r) => ui.twoColumn && r[2] < info.size[0] * 0.52;
+const onLeft = (info, r) => ui.twoSides && inLeftColumn(info, r);
+
+function box(cls, rect, attrs = {}) {
   const d = el("div", { class: cls, ...attrs });
-  Object.assign(d.style, px(pdfRectToCss(rect, info.scale)));
+  Object.assign(d.style, pdfRectToCss(rect));
   return d;
 }
 
@@ -754,20 +1177,24 @@ const visibleComments = () => ($("show-closed").checked ? comments() : openComme
 /** 画在页面上的批注；关掉“批注”时只剩在右侧点选的那一条。 */
 const pageComments = () => (showNotes() ? visibleComments() : visibleComments().filter((c) => c.id === ui.active));
 
+/** 文字层里每一段字：{ node, text, x0, y0, x1, y1 }（PDF 坐标）。只量一次，缩放也不变。 */
+const wordsOf = (info) => (linesOf(info), (info.textReady && info.words) || []);
+
+/** 在这一页上找过一次的位置记下来；重新画出文字、图表的位置到了之后再找。 */
+function once(info, key, find) {
+  if (info.memo?.objects !== ui.objects) info.memo = { objects: ui.objects, found: new Map() };
+  const { found } = info.memo;
+  if (!found.has(key)) found.set(key, find());
+  return found.get(key);
+}
+
 /** SyncTeX 给出的公式外框含有上下留白，会压到前后的正文：有文字横跨左边框时，把框收到那行文字之外。 */
 function trimFrame(info, r) {
-  if (!info.textReady) return r;
-  const pb = info.el.getBoundingClientRect(), k = info.scale;
   let [x0, y0, x1, y1] = r;
-  const near = [];
-  for (const s of info.el.querySelectorAll(".textLayer span")) {
-    if (!s.firstChild?.data?.trim()) continue;
-    const b = s.getBoundingClientRect(), q = { l: (b.left - pb.left) / k, r: (b.right - pb.left) / k, t: (b.top - pb.top) / k, d: (b.bottom - pb.top) / k };
-    if (q.d >= r[1] - 4 && q.t <= r[3] + 4) near.push(q); // 贴着边的也算，留出一点空隙
-  }
-  for (const { l, r: right, t, d } of near) {
+  const near = wordsOf(info).filter((q) => q.y1 >= r[1] - 4 && q.y0 <= r[3] + 4); // 贴着边的也算，留出一点空隙
+  for (const { x0: l, x1: right, y0: t, y1: d } of near) {
     // 有的 PDF 一个词一段文字：同一行里紧挨着的文字从框外开始，也算正文
-    const prose = l <= x0 - 4 || near.some((q) => q.l <= x0 - 4 && q.r > x0 - 20 && Math.abs(q.t + q.d - t - d) < 4);
+    const prose = l <= x0 - 4 || near.some((q) => q.x0 <= x0 - 4 && q.x1 > x0 - 20 && Math.abs(q.y0 + q.y1 - t - d) < 4);
     if (!prose || right < x0 || l > x1) continue;
     const at = ((t + d) / 2 - r[1]) / (r[3] - r[1]);
     if (at < 0.4) y0 = Math.max(y0, d + 5);
@@ -777,24 +1204,26 @@ function trimFrame(info, r) {
 }
 
 /** 重新编译后批注的位置由 SyncTeX 给出，只精确到源码行；在其中找到当初选中的原文，缩小到那几个字。 */
-function exactRects(info, a) {
+const exactRects = (info, a) => (info.textReady ? once(info, `${a.kind}|${a.rects}|${a.file}:${a.line_start}-${a.line_end}|${textNow(a)}`, () => findRects(info, a)) : a.rects);
+
+function findRects(info, a) {
   if (a.kind === "region" && ui.objects.some((o) => o.kind === "equation" && o.file === a.file && o.line_start === a.line_start && o.line_end === a.line_end)) {
     return a.rects.map((r) => trimFrame(info, r));
   }
-  if (a.kind === "region" || !textNow(a) || !info.textReady) return a.rects;
-  const pb = info.el.getBoundingClientRect();
-  const nodes = spansIn([...info.el.querySelectorAll(".textLayer span")], a.rects, pb, info.scale).map((s) => s.firstChild);
-  const { text, map } = squash(nodes.map((n) => n.data)), rects = [], parts = textNow(a).split(FORMULA).filter((t) => t.trim());
-  for (const part of parts) {
-    let want = squash([part]).text, hits = allMatches(text, want);
-    if (!hits.length && want.length > 20) { // 句子跨到下一页：取这一页上的开头部分
+  if (a.kind === "region" || !textNow(a)) return a.rects;
+  const pb = info.el.getBoundingClientRect(), nodes = spansIn(info, a.rects).map((w) => w.node);
+  const { text, map } = squash(nodes.map((n) => n.data), true), rects = [];
+  const parts = textNow(a).split(FORMULA).map((t) => squash([t], true).text).filter(Boolean), sure = parts.filter((t) => t.length >= 8); // 两个公式之间的“和”到处都有，不单独找
+  for (const want of sure.length ? sure : parts) {
+    const hits = allMatches(text, want);
+    let span = hits.length === 1 ? [hits[0], hits[0] + want.length] : ui.view && !hits.length ? withGaps(text, want) : null;
+    if (!span && !hits.length && want.length > 20) { // 句子跨到下一页：取这一页上的开头部分
       let lo = 20, hi = want.length;
       while (lo < hi) { const m = (lo + hi + 1) >> 1; if (text.includes(want.slice(0, m))) lo = m; else hi = m - 1; }
-      want = want.slice(0, lo);
-      hits = text.endsWith(want) ? allMatches(text, want) : [];
+      if (text.endsWith(want.slice(0, lo))) span = [text.length - lo, text.length];
     }
-    if (hits.length !== 1) return a.rects; // 找不到或有歧义：仍标整行
-    const r = document.createRange(), from = map[hits[0]], to = map[hits[0] + want.length - 1];
+    if (!span) return Object.assign([...a.rects], { vague: text.length > want.length * 1.6 }); // 找不到或有歧义：只知道在这几行里
+    const r = document.createRange(), from = map[span[0]], to = map[span[1] - 1];
     r.setStart(nodes[from[0]], from[1]);
     r.setEnd(nodes[to[0]], to[1] + 1);
     rects.push(...mergeLineRects([...r.getClientRects()].filter((x) => x.width > 0).map((x) => clientRectToPdf(x, pb, info.scale, info.size))));
@@ -802,7 +1231,8 @@ function exactRects(info, a) {
   if (rects.length && textNow(a).includes(FORMULA)) {
     for (const o of ui.objects) if (o.kind === "equation" && o.page === info.num && o.file === a.file && o.line_start >= a.line_start && o.line_end <= a.line_end) rects.push(trimFrame(info, o.bbox));
   }
-  return rects.length ? rects : a.rects;
+  const out = !rects.length ? a.rects : parts.length > 1 ? mergeLineRects(rects, 0.5, 30) : rects; // 中间隔着行内公式的连起来
+  return a.note === "rewritten" && rects.length > 3 ? Object.assign([...out], { vague: true }) : out; // 原句改写了，只知道在这一段里：不把整段涂满
 }
 
 /** 评论某处修改的批注，以及 AI 按批注改好的地方，标在那处修改上：{ 批注 id: { page, rects } }。源码行的位置在表格里会带上旁边的单元格。 */
@@ -824,6 +1254,51 @@ function changeSpots() {
     }
   }
   return out;
+}
+
+let spotMemo = { from: [], map: new Map() };
+/** 连着修改的批注标在哪里。批注、对比结果或页面变了才重新算。 */
+function spots() {
+  const from = [ui.state?.comments, ui.cmp?.data, ui.loaded, ui.viewPos, ui.viewCmp];
+  if (from.some((x, i) => x !== spotMemo.from[i])) spotMemo = { from, map: changeSpots() };
+  return spotMemo.map;
+}
+
+const starts = new WeakMap(), textAt = (num) => ui.pages[num - 1]?.side || null;
+/** 批注或修改从哪一行开始：{ page, rect, n }，n 为阅读次序。重新编译后，批注的位置只精确到源码里的一段，一段可能跨栏、跨页：在读出的文字里找到原文才知道确切的地方。 */
+function startOf(x) {
+  const a = isHunk(x) ? placeOf(x) : spots().get(x.id) || x.anchor;
+  if (!a?.page || !a.rects?.length) return null;
+  const own = textAt(a.page), next = textAt(a.page + 1), had = starts.get(a);
+  if (had?.own === own && had.next === next) return had;
+  const order = (r, ls) => (ls ? rank(ls, r) : (ui.twoColumn && r[0] > ui.pages[0].size[0] * 0.48 ? 1e4 : 0) + r[1]);
+  const rect = a.rects.reduce((p, r) => (order(r, own) < order(p, own) ? r : p)), at = { own, next, page: a.page, rect, n: order(rect, own) };
+  if (a === x.anchor && a.kind !== "region" && own && textNow(a)) {
+    const near = own.filter((l) => a.rects.some((r) => l.y1 > r[1] - 1 && l.y0 < r[3] + 1 && l.x1 > r[0] - 6 && l.x0 < r[2] + 6)), want = textNow(a);
+    const put = (ls, k, page) => { const l = ls[k.line]; Object.assign(at, { page, rect: [l.x0 + ((l.x1 - l.x0) * k.from) / l.text.length, l.y0, l.x1, l.y1] }); at.n = rank(page === a.page ? own : next, at.rect); };
+    const here = startOn(near, want, { gaps: !!ui.view, part: true }), there = !here && next && !mentions(own, want) ? startOn(next, want) : null;
+    if (here) put(near, here, a.page);
+    else if (there) put(next, there, a.page + 1);
+  }
+  starts.set(a, at);
+  return at;
+}
+
+let reading = null;
+/** 有批注、有修改的那几页，在后台先把文字读出来，不用等画出页面。 */
+async function readStarts() {
+  const nums = new Set(comments().flatMap((c) => (c.anchor?.page ? [c.anchor.page, c.anchor.page + 1] : [])));
+  for (const h of hunks()) if (placeOf(h)) nums.add(placeOf(h).page);
+  const need = ui.pages.filter((p) => nums.has(p.num) && !p.side);
+  if (!need.length || reading === ui.pages) return;
+  reading = ui.pages;
+  for (const p of need) {
+    await sideLines(p);
+    if (reading !== ui.pages) return;
+  }
+  reading = null;
+  renderLists();
+  drawPages(ui.pages);
 }
 
 /** 一行里第 from 到 to 个字符的位置。 */
@@ -849,7 +1324,7 @@ function sentenceRects(num, boxes, text) {
   if (i < 0) return null;
   const near = ui.pages.filter((p) => Math.abs(p.num - num) === 1 && !p.side); // 前后页还没读完：这时找会认错相似的句子
   if (near.length) {
-    Promise.all(near.map(sideLines)).then(() => { if (ui.pages.includes(info) && near.every((p) => p.side)) drawPage(info); });
+    Promise.all(near.map(sideLines)).then(() => { if (ui.pages.includes(info) && near.every((p) => p.side)) drawPages([info]); });
     return null;
   }
   const chain = chainOf(info), spans = findSentence(chain.lines, chain.first + i, chain.links, text);
@@ -865,9 +1340,13 @@ function acrossRects(info, a) {
   if (!home || Math.abs(dir) !== 1 || !textNow(a) || !info.textReady) return [];
   const there = home.textReady ? linesOf(home) : home.side;
   if (!there?.length) {
-    if (!there) sideLines(home).then(() => { if (home.side?.length && ui.pages.includes(info)) drawPage(info); });
+    if (!there) sideLines(home).then(() => { if (home.side?.length && ui.pages.includes(info)) drawPages([info]); });
     return [];
   }
+  return once(info, `across${home.textReady}|${a.page}|${a.file}:${a.line_start}-${a.line_end}|${textNow(a)}`, () => findAcross(info, a, there, dir));
+}
+
+function findAcross(info, a, there, dir) {
   const own = linesOf(info), out = [];
   for (const part of textNow(a).split(FORMULA)) {
     for (const s of restOnPage(part, there.map((l) => l.text), own.map((l) => l.text), dir)) {
@@ -884,19 +1363,23 @@ function acrossRects(info, a) {
 function drawComments(info) {
   info.exact = new Map();
   info.away = new Set(); // 句子跨页、便签在另一页上的批注
-  const spots = changeSpots();
   for (const c of pageComments()) {
-    const a = c.anchor, spot = spots.get(c.id);
+    const a = c.anchor, spot = spots().get(c.id), home = startOf(c)?.page;
     const away = !spot && a?.rects && a.kind !== "region" ? acrossRects(info, a) : [];
-    if (away.length) { info.away.add(c.id); info.exact.set(c.id, away); }
-    else if ((spot ? spot.page : a?.page) !== info.num || !(spot || a.rects)) continue;
-    const cls = `hl ${a.kind === "region" ? "region" : ""} ${c.status === "resolved" ? "done" : handled(c) ? "handled" : ""} ${ui.active === c.id ? "active" : ""}`;
+    if (away.length) { if (home !== info.num) info.away.add(c.id); info.exact.set(c.id, away); }
+    else if (home !== info.num || (!spot && a.page !== home)) continue;
+    const state = `${c.status === "resolved" ? " done" : handled(c) ? " handled" : ""}${ui.active === c.id ? " active" : ""}`;
     const wide = spot ? spot.rects : c.change ? a.rects.filter((r) => r[2] - r[0] >= 12) : [];
     if (!away.length) info.exact.set(c.id, wide.length ? mergeLineRects(wide, 0.5, 60) : exactRects(info, a)); // 表格单元格间的零碎空白不标
-    for (const r of info.exact.get(c.id)) info.overlay.append(box(info, cls, r, { "data-id": c.id }));
+    const rects = info.exact.get(c.id), kind = a.kind === "region" ? " region" : rects.vague ? " vague" : "";
+    for (const r of rects) info.overlay.append(box(`hl${kind}${state}`, r, { "data-id": c.id }));
+    for (const part of rects.vague ? splitBlocks(mergeLineRects(rects, 0, 60)) : []) { // 说不准是哪几个字：在这一段旁边画一道
+      const x = Math.min(...part.map((r) => r[0])) - 5;
+      info.overlay.append(box(`hl-bar${state}`, [x, Math.min(...part.map((r) => r[1])), x + 2.5, Math.max(...part.map((r) => r[3]))], { "data-id": c.id }));
+    }
   }
   if (ui.draft) {
-    for (const r of ui.draft.page === info.num ? ui.draft.rects : ui.draft.object ? [] : acrossRects(info, { page: ui.draft.page, selected_text: ui.draft.text })) info.overlay.append(box(info, "hl pending-new", r));
+    for (const r of ui.draft.page === info.num ? ui.draft.rects : ui.draft.object ? [] : acrossRects(info, { page: ui.draft.page, selected_text: ui.draft.text })) info.overlay.append(box("hl pending-new", r));
   }
 }
 
@@ -904,24 +1387,21 @@ function drawComments(info) {
 function drawChanges(info) {
   info.bars = []; // 竖线的位置：开着译文时，点竖线看修改
   if (ui.cmp?.data?.build_id !== ui.loaded) return; // 对比结果已更新、页面还没换上：位置对不上，先不画
-  const spans = info.textReady ? [...info.el.querySelectorAll(".textLayer span")] : [];
-  const pb = info.el.getBoundingClientRect();
   for (const h of hunks()) {
     for (const pos of posOf(h)) {
       if (pos.page !== info.num || !pos.rects.length) continue;
       const wide = pos.rects.filter((r) => r[2] - r[0] >= 12), rects = wide.length ? wide : pos.rects; // 表格单元格间的零碎空白不标
       const act = ui.active === h.id ? " active" : "", kept = isKept(h) && !act;
-      const own = spansIn(spans, rects, pb, info.scale);
       for (const part of splitBlocks(mergeLineRects(rects, 0, 60))) { // 跨栏或带脚注的，每一块各画一条
         const y0 = Math.min(...part.map((r) => r[1])), y1 = Math.max(...part.map((r) => r[3]));
-        const x = Math.max(2, columnLeft(spans, part, pb, info.scale) - 9);
+        const x = Math.max(2, columnLeft(info, part) - 9);
         info.bars.push({ h, rect: [x - 5, y0 - 1, x + 7, y1 + 1] });
-        info.overlay.append(box(info, `chg-bar${act}${kept ? " kept" : ""}`, [x, y0 - 1, x + 2.5, y1 + 1], { "data-hid": h.id }));
+        info.overlay.append(box(`chg-bar${act}${kept ? " kept" : ""}`, [x, y0 - 1, x + 2.5, y1 + 1], { "data-hid": h.id }));
       }
       if (kept || !showMarks()) continue;
       if (ui.view && !act) continue;
-      for (const r of mergeLineRects(rects, 0.5, 60)) info.overlay.append(box(info, `chg-line${act}`, [r[0] - 2, r[1] - 1, r[2] + 2, r[3] + 1], { "data-hid": h.id }));
-      if (own.length && !ui.view) markWords(info, h, own, pb);
+      for (const r of mergeLineRects(rects, 0.5, 60)) info.overlay.append(box(`chg-line${act}`, [r[0] - 2, r[1] - 1, r[2] + 2, r[3] + 1], { "data-hid": h.id }));
+      if (!ui.view) markWords(info, h, spansIn(info, rects));
     }
   }
 }
@@ -929,44 +1409,28 @@ function drawChanges(info) {
 const norm = (s) => s.replace(/\\[a-zA-Z]+\*?/g, " ").replace(/[{}$~%&\\^_]/g, " ").replace(/\s+/g, "");
 
 /** 落在这些矩形内的文字片段。同时看水平范围：双栏论文中同一高度还有另一栏的文字。 */
-function spansIn(spans, rects, pb, scale) {
-  return spans.filter((s) => {
-    const r = s.getBoundingClientRect();
-    if (!s.firstChild?.data?.trim() || !r.width) return false;
-    const [x0, y0, x1, y1] = [r.left - pb.left, r.top - pb.top, r.right - pb.left, r.bottom - pb.top].map((v) => v / scale);
-    return rects.some((q) => y1 > q[1] - 1 && y0 < q[3] + 1 && x1 > q[0] - 6 && x0 < q[2] + 6);
-  });
-}
+const spansIn = (info, rects) => wordsOf(info).filter((w) => rects.some((q) => w.y1 > q[1] - 1 && w.y0 < q[3] + 1 && w.x1 > q[0] - 6 && w.x0 < q[2] + 6));
 
 /** 改动所在那几行文字的左边缘。改动常在行中间，竖线要画到栏的左侧，不能压在字上，也不能越到左边一栏。 */
-function columnLeft(spans, rects, pb, scale) {
+function columnLeft(info, rects) {
   let x = Math.min(...rects.map((r) => r[0]));
-  const y0 = Math.min(...rects.map((r) => r[1])), y1 = Math.max(...rects.map((r) => r[3]));
-  const mid = (pb.width / scale) / 2, near = [];
-  for (const s of spans) {
-    if (!s.firstChild?.data?.trim()) continue;
-    const r = s.getBoundingClientRect();
-    const q = { l: (r.left - pb.left) / scale, r: (r.right - pb.left) / scale, t: (r.top - pb.top) / scale, b: (r.bottom - pb.top) / scale };
-    if (q.r > q.l && q.b > y0 - 14 && q.t < y1 + 14) near.push(q);
-  }
-  near.sort((a, b) => b.r - a.r);
+  const y0 = Math.min(...rects.map((r) => r[1])), y1 = Math.max(...rects.map((r) => r[3])), mid = info.size[0] / 2;
+  const near = wordsOf(info).filter((q) => q.y1 > y0 - 14 && q.y0 < y1 + 14).sort((a, b) => b.x1 - a.x1);
   // 同一行里连着的文字。表格的列间距较宽，也算连着；但页面正中的空隙可能是双栏的栏间距，不跨过去
   for (const q of near) {
-    const gap = q.r < mid && x > mid ? 8 : 60;
-    if (q.b > y0 + 1 && q.t < y1 - 1 && q.l < x && q.r > x - gap) x = q.l;
+    const gap = q.x1 < mid && x > mid ? 8 : 60;
+    if (q.y1 > y0 + 1 && q.y0 < y1 - 1 && q.x0 < x && q.x1 > x - gap) x = q.x0;
   }
-  const beside = near.filter((q) => q.l < x && q.l > x - 24 && q.r > x + 24); // 段首缩进：与上下行对齐
-  return Math.min(x, ...beside.map((q) => q.l));
+  const beside = near.filter((q) => q.x0 < x && q.x0 > x - 24 && q.x1 > x + 24); // 段首缩进：与上下行对齐
+  return Math.min(x, ...beside.map((q) => q.x0));
 }
 
-function markWords(info, h, spans, pb) {
+function markWords(info, h, words) {
   // 改动行范围内的文本层文字，去掉空白后逐字对应回文本节点
   const chars = [];
-  for (const s of spans) {
-    const t = s.firstChild.data;
-    for (let i = 0; i < t.length; i++) if (!/\s/.test(t[i])) chars.push({ node: s.firstChild, i, c: t[i] });
-  }
+  for (const { node, text: t } of words) for (let i = 0; i < t.length; i++) if (!/\s/.test(t[i])) chars.push({ node, i, c: t[i] });
   if (!chars.length) return;
+  const pb = info.el.getBoundingClientRect();
   const text = chars.map((x) => x.c).join("");
   let cur = 0;
   const rectsOf = (a, b) => {
@@ -989,7 +1453,7 @@ function markWords(info, h, spans, pb) {
       const k = text.indexOf(want, cur);
       if (k < 0) continue;
       for (const r of rectsOf(k, k + want.length)) {
-        info.overlay.append(box(info, "chg-ins", clientRectToPdf(r, pb, info.scale, info.size), { "data-hid": h.id }));
+        info.overlay.append(box("chg-ins", clientRectToPdf(r, pb, info.scale, info.size), { "data-hid": h.id }));
       }
       cur = k + want.length;
       continue;
@@ -998,7 +1462,7 @@ function markWords(info, h, spans, pb) {
     const r = rectsOf(cur, cur + 1)[0];
     if (!r) continue;
     const p = clientRectToPdf(r, pb, info.scale, info.size);
-    info.overlay.append(box(info, "chg-del", [p[0] - 1, p[1] - 1, p[0] + 0.4, p[3] + 1], { "data-hid": h.id, "data-deleted": part.text.trim().slice(0, 200) }));
+    info.overlay.append(box("chg-del", [p[0] - 1, p[1] - 1, p[0] + 0.4, p[3] + 1], { "data-hid": h.id, "data-deleted": part.text.trim().slice(0, 200) }));
   }
 }
 
@@ -1009,12 +1473,13 @@ const badge = (c) => el("span", { class: `badge st-${c.status} ${asks(c) ? "asks
 
 function balloon(c) {
   const last = c.replies.at(-1), active = ui.active === c.id, full = active && inNote();
-  const editing = full && ui.editing === c.id;
-  const b = el("div", { class: `balloon st-${c.status} ${active ? "active" : ""}`, "data-id": c.id, tabindex: "0" },
-    c.status !== "pending" || asks(c) ? badge(c) : null,
+  const editing = full && ui.editing === c.id, since = ui.fresh?.id === c.id ? Math.round(performance.now() - ui.fresh.at) : 1e4;
+  const b = el("div", { class: `balloon st-${c.status}${active ? " active" : ""}${since < 900 ? " fresh" : ""}`, style: since < 900 ? `--since:-${since}ms` : null, "data-id": c.id, tabindex: "0" },
+    c.status !== "pending" || asks(c) ? el("div", { class: "b-head" }, badge(c),
+      handled(c) && !full ? el("button", { type: "button", class: "b-ok", title: "改得没问题，标为已解决", onclick: () => closeComment(c).catch(fail) }, icon("check"), "确认") : null) : null,
     c.review ? el("div", { class: "rv-from", text: reviewLabel(c.review) }) : null,
-    editing ? null : el("div", { class: "b-body" }, full ? replyButton(c, 0) : null, c.body),
-    ...(full ? [commentThread(c, true)] : [last ? el("div", { class: "b-reply", text: `${last.actor === "author" ? "你" : "AI"}：${last.text}` }) : null]),
+    editing ? null : el("div", { class: "b-body" }, full ? replyButton(c, 0) : null, ...prose(c.body)),
+    ...(full ? [commentThread(c, true)] : [last ? el("div", { class: `b-reply ${last.actor}` }, ...prose(last.text)) : null]),
     full && c.review && !editing ? responseBox(c, true) : null,
     ...(editing ? editForm(c) : full ? commentActions(c) : []));
   const pick = () => select(c.id, { scrollList: true, note: true });
@@ -1029,81 +1494,215 @@ function balloon(c) {
 }
 
 function toggleHover(id, on) {
-  for (const n of document.querySelectorAll(`.hl[data-id="${id}"], .leader[data-id="${id}"], .tr-spot[data-id="${id}"]`)) n.classList.toggle("hover", on);
+  for (const n of document.querySelectorAll(`#pages :is(.hl, .hl-bar, .leader, .tr-spot, .balloon)[data-id="${id}"]`)) n.classList.toggle("hover", on);
 }
 
-/** 引线沿文字下缘走，不穿过文字。批注放在锚点高度，重叠时向下顺延；引线：锚点 → 页边 → 批注。 */
-function drawBalloons(info) {
-  const { row, margin, left } = info;
+/** 指到论文里划过的字：页边的那条便签跟着亮，反过来也一样。 */
+let pointed = null;
+function pointAt(id) {
+  if (id === pointed) return;
+  if (pointed) toggleHover(pointed, false);
+  pointed = id;
+  if (id) toggleHover(id, true);
+}
+
+/** 页边的便签：内容在这里重写，位置由 arrange 来排。seen：这一页看得见，拿掉的便签淡出，不是突然没有。 */
+function fillNotes(info, seen = false) {
+  const { row, margin, left, leaders } = info;
   if (ui.composing && row.contains(document.activeElement)) { ui.listsStale = true; return; } // 输入法组字期间不重建
-  const refocus = focusMark();
-  row.querySelector("svg.leaders")?.remove();
-  if (!margin) return;
+  const refocus = focusMark(), items = [], had = seen && ui.margins && !calm.matches ? [margin, left].flatMap((side) => [...side.children].map((n) => [side, n])) : [];
   margin.replaceChildren();
-  left?.replaceChildren();
+  left.replaceChildren();
+  leaders.replaceChildren();
+  if (ui.slip?.info === info) leaders.append(ui.slip.line);
+  info.notes = [];
   row.style.minHeight = "";
-  const items = [];
+  if (!ui.margins) return;
   for (const c of pageComments()) {
-    const a = c.anchor, r = info.exact.get(c.id)?.[0];
-    if (!r || info.away.has(c.id)) continue;
-    const y = (a.kind === "region" ? r[1] + 6 : r[3]) * info.scale + 1;
-    items.push({ id: c.id, on: ui.active === c.id, node: balloon(c), rect: r, y, gap: 0 });
+    const r = info.exact.get(c.id)?.[0];
+    if (r && !info.away.has(c.id)) items.push({ id: c.id, on: ui.active === c.id, node: balloon(c), rect: r, y: c.anchor.kind === "region" ? r[1] + 6 : r[3], gap: 0 });
   }
-  for (const n of info.trNotes || []) if (n.first) items.push({ id: n.id, tr: true, node: n.node(), rect: n.rects[0], y: n.y * info.scale + 1, gap: n.para ? 6 : 0 });
-  if (!items.length) return;
-  const svg = document.createElementNS(SVGNS, "svg"), page = info.el.offsetLeft, high = info.el.offsetHeight;
-  svg.classList.add("leaders");
-  let bottom = 0;
+  for (const n of info.trNotes || []) if (n.first) items.push({ id: n.id, tr: true, node: n.node(), rect: n.rects[0], y: n.y, gap: n.para ? 6 : 0 });
   for (const side of [left, margin]) {
-    const own = side ? items.filter((it) => (side === left) === !!(left && fulltext.inLeft(it.rect, info.size[0]))).sort((a, b) => a.y - b.y) : [];
-    if (own.length) bottom = Math.max(bottom, placeNotes(info, side, own, svg, page, high));
+    const own = items.filter((it) => (side === left) === onLeft(info, it.rect)).sort((a, b) => a.y - b.y), was = noteAt.get(info.num);
+    for (const it of own) {
+      it.line = leader(it.id);
+      const old = was?.get(it.id);
+      if (old) { it.node.style.top = old.top; it.line.setAttribute("d", old.d); } // 已经在那儿的，从原来的位置滑过去
+      side.append(it.node);
+      leaders.append(it.line);
+      if (it.on) it.line.classList.add("active");
+      if (side === margin && inLeftColumn(info, it.rect)) it.line.classList.add("across"); // 窗口窄，左栏的也只能放右边：引线横穿右栏的文字，画淡些
+      if (!it.tr) continue;
+      it.on = it.node.classList.contains("active");
+      it.line.classList.add("tnote");
+      it.line.classList.toggle("active", it.on);
+      if (side === margin && info.trNotes.some((n) => n.rects.some((r) => r[0] > it.rect[2] && r[1] < it.y && r[3] > it.y))) it.line.classList.add("across"); // 横穿右栏的文字：画淡些
+      it.node.addEventListener("mouseenter", () => toggleHover(it.id, true));
+      it.node.addEventListener("mouseleave", () => toggleHover(it.id, false));
+    }
+    if (own.length) info.notes.push({ side, items: own });
+    const open = own.find((it) => it.on);
+    if (open) { grown.disconnect(); grown.observe(open.node); }
   }
-  svg.setAttribute("width", row.scrollWidth);
-  svg.setAttribute("height", Math.max(high, bottom));
-  row.style.minHeight = `${bottom}px`; // 批注比页面长时撑开，不压到下一页的批注
-  row.append(svg);
+  for (const [side, n] of had) {
+    if (items.some((it) => it.id === n.dataset.id)) continue;
+    n.classList.add("gone");
+    n.inert = true;
+    side.append(n);
+    vanish(n);
+  }
   refocus();
 }
 
-/** 把一侧页边的便签排好，并画上引线；返回最下面到哪里。 */
-function placeNotes(info, side, items, svg, page, high) {
-  items.forEach((it, i) => {
-    side.append(it.node);
-    if (!it.tr) return;
-    it.on = it.node.classList.contains("active");
-    it.node.addEventListener("mouseenter", () => toggleHover(it.id, true));
-    it.node.addEventListener("mouseleave", () => toggleHover(it.id, false));
-    const room = (items[i + 1]?.y ?? high) - it.y; // 译文长：到下一张之前有多少地方就显示几行，至少三行；点开看全
-    it.node.style.setProperty("--lines", Math.max(3, Math.floor((room - 27) / 20)));
-  });
-  const measure = () => items.map((it) => it.node.offsetHeight);
-  let heights = measure();
-  for (const lines of [3, 2, 1]) { // 这一页放不下：先各少显示几行
-    if (heights.reduce((a, h) => a + h + 8, -8) <= high || !items.some((it) => it.tr)) break;
-    for (const it of items) if (it.tr) it.node.style.setProperty("--lines", lines);
-    heights = measure();
-  }
-  const tops = stackNotes(items.map((it) => it.y - 20), heights, { pin: items.findIndex((it) => it.on), limit: high });
-  const isLeft = side === info.left, mx = isLeft ? side.offsetLeft + side.offsetWidth : side.offsetLeft, edge = page + (isLeft ? -2 : info.el.offsetWidth + 2);
-  items.forEach((it, i) => {
-    it.node.style.top = `${tops[i]}px`;
-    const x = page + (isLeft ? it.rect[0] * info.scale - it.gap : it.rect[2] * info.scale + it.gap);
-    const line = document.createElementNS(SVGNS, "polyline");
-    line.setAttribute("points", `${x},${it.y} ${edge},${it.y} ${mx},${tops[i] + 20}`);
-    line.classList.add("leader");
-    if (it.tr) {
-      line.classList.add("tnote");
-      if (!isLeft && info.trNotes.some((n) => n.rects.some((r) => r[0] > it.rect[2] && r[1] * info.scale < it.y && r[3] * info.scale > it.y))) line.classList.add("across"); // 横穿右栏的文字：画淡些
-    }
-    if (it.on) line.classList.add("active");
-    line.dataset.id = it.id;
-    svg.append(line);
-  });
-  return tops.at(-1) + heights.at(-1);
+const noteAt = new Map(); // 各页便签上次排在哪里：{ 页码: { 编号: { top, d } } }
+
+function leader(id) {
+  const line = document.createElementNS(SVGNS, "path");
+  line.classList.add("leader");
+  if (id) line.dataset.id = id;
+  return line;
 }
 
-// ---------- 浮层位置 ----------
-/** 把浮层放在页面上一组矩形的下方，并保持在视口宽度内。 */
+/** 便签各有多高。译文长：到下一张之前有多少地方就显示几行，至少三行；点开看全。 */
+function measure(info) {
+  const high = info.size[1] * info.scale;
+  for (const { items } of info.notes) {
+    const long = items.some((it) => it.tr), read = () => { for (const it of items) it.h = it.node.offsetHeight; };
+    if (long) items.forEach((it, i) => { if (it.tr) it.node.style.setProperty("--lines", Math.max(3, Math.floor((((items[i + 1]?.y ?? info.size[1]) - it.y) * info.scale - 27) / 22))); });
+    read();
+    for (const lines of long ? [3, 2, 1] : []) { // 这一页放不下：先各少显示几行
+      if (items.reduce((a, it) => a + it.h + 8, -8) <= high) break;
+      for (const it of items) if (it.tr) it.node.style.setProperty("--lines", lines);
+      read();
+    }
+  }
+}
+
+/** 从后往前排：下一页的便签排在哪里，决定了这一页的可以往下伸多远。 */
+function arrangeAll(pages) {
+  for (const p of [...pages].reverse()) {
+    arrange(p);
+    const over = ui.pages[p.num - 2];
+    if (over?.spill && !pages.includes(over)) arrange(over);
+  }
+}
+
+/** 按现在的比例把便签排好：挨着各自的文字，互不重叠，给正在用的纸条让出地方。引线沿文字下缘走，不穿过文字：文字 → 页边 → 便签。 */
+function arrange(info) {
+  const page = info.el.offsetLeft, wide = info.el.offsetWidth, high = info.el.offsetHeight, slip = ui.slip?.info === info ? ui.slip : null, seen = new Map();
+  let over = 0, open = false;
+  info.spill = false;
+  for (const isLeft of [true, false]) {
+    const own = info.notes.find((n) => (n.side === info.left) === isLeft), all = [...(own?.items || [])];
+    if (slip?.left === isLeft) all.splice(all.filter((it) => it.y < slip.y).length, 0, slip);
+    if (!all.length) continue;
+    const pinned = slip?.left === isLeft ? slip : all.find((it) => it.on); // 正在用的这一张不动，别的让开
+    const want = (it) => (it === slip ? slip.top : it === pinned ? openAt(info, it) : it.y * info.scale - 19);
+    let at = all.indexOf(pinned), free = 0, tops;
+    if (at >= 0 && pinned !== slip) open = true;
+    const stack = (limit) => { tops = stackNotes(all.map(want), all.map((it) => it.h), { pin: at, limit }); };
+    const moved = () => at >= 0 && Math.abs(tops[at] - want(pinned)) > 1, end = () => tops.at(-1) + all.at(-1).h;
+    stack(high);
+    if (moved() || end() > high) { free = spare(info, isLeft); stack(high + free); info.spill = end() > high; }
+    if (pinned === slip) {
+      if (moved()) stack(Infinity); // 纸条在页面最下面：别的便签可以排到页面以外，不能压着它
+      while (at > 0 && moved()) { all.splice(at - 1, 2, slip, all[at - 1]); at -= 1; stack(Infinity); } // 纸条上面排不下：最近的一张挪到纸条下面
+    }
+    const near = own ? own.side.offsetLeft + (isLeft ? own.side.offsetWidth : 0) : 0, edge = page + (isLeft ? -2 : wide + 2);
+    all.forEach((it, i) => {
+      const y = it.y * info.scale + 1, x = page + (isLeft ? it.rect[0] * info.scale - it.gap : it.rect[2] * info.scale + it.gap), end = it === slip ? slip.x : near;
+      const turn = isLeft ? Math.max(edge, end) : Math.min(edge, end), d = `M${x},${y} L${turn},${y} L${end},${tops[i] + 20}`;
+      it.line.setAttribute("d", d);
+      if (it === slip) return;
+      it.node.style.top = `${tops[i]}px`;
+      seen.set(it.id, { top: it.node.style.top, d });
+    });
+    over = Math.max(over, end() - high - free);
+  }
+  if (!open && ui.sight?.num === info.num) ui.sight = null;
+  noteAt.set(info.num, seen);
+  info.row.style.minHeight = over > 0 ? `${high + over}px` : ""; // 批注比页面长、下面也没有空地时撑开，不压到下一页的批注
+}
+
+/** 这一侧的便签还能往下伸多远：页与页之间，和下一页页边空着的地方。 */
+function spare(info, isLeft) {
+  const next = ui.pages[info.num], own = next?.notes.find((n) => (n.side === next.left) === isLeft), at = noteAt.get(info.num + 1);
+  if (!next || next.size[0] !== info.size[0]) return 0; // 下一页更宽，会压到它
+  const first = own ? Math.min(...own.items.map((it) => parseFloat(at?.get(it.id)?.top ?? it.y * next.scale - 19))) : next.size[1] * next.scale;
+  return Math.max(0, PAGE_GAP + first - 14);
+}
+const PAGE_GAP = 26; // 和样式里 #pages 的 gap 一样
+
+/** 展开的便签放在哪里：对着它的文字，但整张都要看得见，页面不用动。展开那一刻屏幕上是这一页的哪一段，记下来，之后滚动时它不会跟着跑。 */
+function openAt(info, it) {
+  if (ui.sight?.id !== it.id || ui.sight.num !== info.num) {
+    const v = $("viewer"), vb = v.getBoundingClientRect(), top = vb.top + (gliding ? landing - v.scrollTop : 0) - info.row.getBoundingClientRect().top;
+    ui.sight = { id: it.id, num: info.num, from: (top + 8) / info.scale, to: (top + vb.height - 14) / info.scale };
+  }
+  const { from, to } = ui.sight, s = info.scale, y = it.y * s - 19;
+  return to < 0 || from > info.size[1] ? y : Math.max(from * s, Math.min(y, to * s - it.h)); // 这一页不在屏幕上时不管
+}
+
+/** 在便签里越写越长：整张仍然看得见，别的便签接着让。 */
+const grown = new ResizeObserver((all) => {
+  const node = all.at(-1).target, info = ui.pages.find((p) => p.row.contains(node)), it = info?.notes.flatMap((n) => n.items).find((x) => x.node === node);
+  if (!it || !node.offsetHeight || Math.abs(node.offsetHeight - it.h) < 1) return;
+  it.h = node.offsetHeight;
+  if (node.contains(document.activeElement)) ui.sight = null;
+  arrange(info);
+});
+
+// ---------- 纸条的位置 ----------
+/** 版心的左右边：这一页的文字最靠边到哪里。纸条可以盖住版心以外的白边。 */
+function inkEdge(info) {
+  const ls = linesOf(info);
+  return ls.length ? [Math.min(...ls.map((l) => l.x0)), Math.max(...ls.map((l) => l.x1))] : [info.size[0] * 0.14, info.size[0] * 0.86];
+}
+
+/** 写批注、看修改的纸条放在页边，和选中的那一行同高，正文一个字都不挡；页边放不下才落到文字下面。 */
+function placeSlip(pop, info, rects, width) {
+  const v = $("viewer"), vb = v.getBoundingClientRect(), pb = info.el.getBoundingClientRect(), s = info.scale, [ink0, ink1] = inkEdge(info);
+  const r = rects.reduce((a, b) => (b[1] < a[1] ? b : a)), left = onLeft(info, r), far = Math.max(r[2], ink1);
+  const [from, to] = left ? [vb.left + 12, pb.left + ink0 * s - 14] : [pb.left + far * s + 14, vb.left + v.clientWidth - 12];
+  const w = Math.min(width, to - from), beside = w >= 300;
+  pop.classList.toggle("beside", beside);
+  if (!beside) { dropSlip(pop); placePop(pop, info, rects, width); return; }
+  const x = left ? Math.max(from, Math.min(to - w, pb.left - 26 - w)) : Math.min(to - w, Math.max(from, pb.right + 26));
+  pop.style.width = `${w}px`;
+  if (ui.slip && ui.slip.pop !== pop) dropSlip(ui.slip.pop);
+  const ahead = gliding ? landing - v.scrollTop : 0; // 页面还在滑：按停下来以后看得见的地方算
+  const line = ui.slip?.line || leader(), h = pop.offsetHeight, top = Math.max(vb.top + ahead + 8, pb.top - 40, Math.min(pb.top + r[3] * s - 19, vb.bottom + ahead - h - 14)); // 整张都看得见，页面不用动
+  if (ui.slip && ui.slip.info !== info) { const old = ui.slip.info; ui.slip = null; arrange(old); }
+  line.classList.add("active");
+  line.classList.toggle("chg", pop.id === "chg-pop");
+  info.leaders.append(line);
+  pop.style.left = `${x - vb.left + v.scrollLeft}px`;
+  pop.style.top = `${top - vb.top + v.scrollTop}px`;
+  const row = info.row.getBoundingClientRect();
+  ui.slip = { pop, info, rects, width, left, rect: r, y: r[3], h, top: top - row.top, x: (left ? x + w : x) - row.left, gap: 0, line };
+  arrange(info);
+}
+
+/** 缩放、改变栏宽或纸条变高之后，重新放好。 */
+function replaceSlip() {
+  const p = ui.slip;
+  if (p && !p.pop.hidden) return placeSlip(p.pop, p.info, p.rects, p.width);
+  for (const [pop, d] of [[$("composer"), ui.draft], [$("chg-pop"), ui.pop]]) {
+    const info = d && !pop.hidden && ui.pages.find((q) => q.num === (d.page ?? d.num));
+    if (info) placeSlip(pop, info, d.rects, d.width || 340);
+  }
+}
+
+function dropSlip(pop) {
+  if (ui.slip?.pop !== pop) return;
+  const { info, line } = ui.slip;
+  ui.slip = null;
+  line.remove();
+  if (ui.pages.includes(info)) arrange(info);
+}
+
+/** 放在文字下方，并保持在视口宽度内。 */
 function placePop(pop, info, rects, maxWidth) {
   const viewer = $("viewer"), vb = viewer.getBoundingClientRect(), pb = info.el.getBoundingClientRect();
   const width = Math.min(maxWidth, viewer.clientWidth - 16);
@@ -1124,21 +1723,22 @@ function showChangePop(h, info, reveal = true) {
   if (!pos?.rects.length) return;
   // 修订已经排在正文里时不重复改前改后，只给按钮和修改的缘由
   const refocus = focusMark(), talk = sideHidden() ? changeThread(h, changeComments(hunks()).get(h.id)) : null; // 右侧开着时，讨论在那边
-  const asking = !!talk?.querySelector("textarea");
+  const asking = !!talk?.querySelector("textarea"), beside = (c) => ui.margins && showNotes() && info.exact?.has(c.id) && !info.away.has(c.id); // 批注的便签就在旁边，不用再写一遍
   // 修订稿的表格里只排新的内容，旧的在这里看
   const [from, to] = h.new_lines || [], inTable = ui.objects.some((o) => o.kind === "table" && o.file === h.file && from <= o.line_end && Math.max(from, to) >= o.line_start);
-  pop.replaceChildren(...[factsLine(h)].filter(Boolean), ...(ui.view && !inTable ? [] : [diffNode(h)]), ...changeReasons(hunks()).get(h.id).map((c) => reasonLine(c, true)), el("div", { class: "row" }, ...changeButtons(h), el("span", { class: "grow" }),
+  pop.replaceChildren(...[factsLine(h)].filter(Boolean), ...(ui.view && !inTable ? [] : [diffNode(h)]), ...changeReasons(hunks()).get(h.id).filter((c) => !beside(c)).map((c) => reasonLine(c, true)), el("div", { class: "row" }, ...changeButtons(h), el("span", { class: "grow" }),
     asking ? null : commentButton(h)), ...(talk?.children.length ? [talk] : []));
   pop.hidden = false;
-  ui.pop = { id: h.id, num: info.num };
+  ui.pop = { id: h.id, num: info.num, rects: pos.rects, width: 340 };
   refocus();
-  placePop(pop, info, pos.rects, ui.view && !inTable && !talk?.children.length ? 300 : 400);
-  if (reveal) revealPop(pop);
+  placeSlip(pop, info, pos.rects, 340);
+  if (reveal && ui.slip?.pop !== pop) revealPop(pop);
 }
 
 function hideChangePop() {
   if ($("chg-pop").hidden) return;
   $("chg-pop").hidden = true;
+  dropSlip($("chg-pop"));
   setTimeout(catchUp, 0);
 }
 
@@ -1153,20 +1753,19 @@ const commentButton = (h) => el("button", { type: "button", class: "comment quie
 
 /** 评论写在右侧的修改卡片里，和这处修改的讨论放在一起。 */
 function startComment(h) {
+  const was = ui.active;
   ui.active = h.id;
   ui.commenting = keyOf(h);
   const info = sideHidden() && ui.pages.find((p) => p.num === posOf(h)[0]?.page);
   if (info) { // 右侧收着：就在页面上写，不展开、不缩放
-    renderLists();
-    renderOverlays();
+    redraw([was, h.id]);
     showChangePop(h, info);
     return $("chg-pop").querySelector("textarea")?.focus({ preventScroll: true });
   }
   hideChangePop();
   setTab("changes");
   showSide(true);
-  renderLists();
-  renderOverlays();
+  redraw([was, h.id]);
   const ta = document.querySelector(`#change-list [data-draft="chg:${ui.commenting}"]`);
   ta?.focus({ preventScroll: true });
   ta?.closest(".item").scrollIntoView({ block: "nearest" });
@@ -1213,7 +1812,7 @@ function changeThread(h, cs) {
   for (const c of cs) {
     const says = [{ actor: "author", text: c.body }, ...c.replies];
     const ul = el("ul", { class: "thread", title: `${c.id}，单击查看这条批注` }, ...says.map((r) => el("li", { class: r.actor },
-      el("span", { class: "who", text: r.actor === "author" ? "你" : r.agent_name || "AI" }), r.text)));
+      el("span", { class: "who", text: r.actor === "author" ? "你" : r.agent_name || "AI" }), ...prose(r.text))));
     ul.addEventListener("click", (ev) => {
       ev.stopPropagation();
       if (window.getSelection().isCollapsed) select(c.id, { scrollDoc: true, scrollList: true });
@@ -1252,36 +1851,62 @@ function changeButtons(h) {
 
 function saveKept() { store.set(`kept:${ui.projectRoot}`, [...ui.kept].slice(-2000)); }
 
-function keep(h) {
-  const k = keyOf(h);
-  hideChangePop();
-  markupSoon();
-  if (ui.kept.has(k)) {
-    ui.kept.delete(k);
+/** 同一处内容不用决定两次。保留了按批注改的全部修改，那条批注就算确认了；反过来，确认一条批注，它的修改也就保留了。
+ *  hs、cs 是作者点的那些，返回连带的：{ hunks, comments }。 */
+function together(hs, cs) {
+  const why = ui.cmp?.data ? changeReasons(hunks()) : new Map(), over = (c) => c.status === "resolved" || cs.includes(c);
+  const more = hunks().filter((h) => !isKept(h) && !hs.includes(h) && why.get(h.id)?.some((c) => cs.includes(c)) && why.get(h.id).every(over));
+  const kept = (h) => isKept(h) || hs.includes(h) || more.includes(h);
+  return { hunks: more, comments: openComments().filter((c) => handled(c) && !cs.includes(c) && [...why].some(([, of]) => of.includes(c)) && hunks().every((h) => !why.get(h.id).includes(c) || kept(h))) };
+}
+
+/** 保留这几处修改，确认这几条批注，连同和它们连着的；提示里说清楚，可以一起撤销。 */
+async function accept(hs, cs, said, more = together(hs, cs)) {
+  const kept = [...hs, ...more.hunks], keys = kept.map(keyOf), marks = kept.map((h) => h.id), ids = [...cs, ...more.comments].map((c) => c.id), root = ui.projectRoot;
+  for (const k of keys) ui.kept.add(k);
+  saveKept();
+  if (keys.length) markupSoon();
+  const saved = ids.length ? commit((all) => all.map((c) => (ids.includes(c.id) ? { ...c, status: "resolved" } : c)), "/api/comments/resolve", { ids }, marks) : redraw(marks);
+  const also = [more.hunks.length ? `${more.hunks.length} 处修改一并保留` : "", more.comments.length ? `${more.comments.length === 1 ? "对应的批注" : `${more.comments.length} 条批注`}一并确认` : ""].filter(Boolean).join("，");
+  toast([said, also].filter(Boolean).join("，"), { undo: async () => {
+    if (ui.projectRoot !== root) return;
+    for (const k of keys) ui.kept.delete(k);
     saveKept();
+    if (keys.length) markupSoon();
+    try {
+      if (ids.length) await post("/api/comments/undo", { ids });
+      redraw();
+      toast("已撤销");
+      const back = hs.length === 1 && !cs.length ? hs[0].id : cs.length === 1 && !hs.length ? cs[0].id : null;
+      if (back) select(back, { note: ui.at === "note" || !listShown() });
+    } catch (e) { fail(e); }
+  } });
+  await saved;
+}
+
+function keep(h) {
+  hideChangePop();
+  if (isKept(h)) {
+    ui.kept.delete(keyOf(h));
+    saveKept();
+    markupSoon();
     select(h.id);
     return;
   }
-  const order = listedHunks(), i = order.indexOf(h);
-  ui.kept.add(k);
-  saveKept();
-  const next = [...order.slice(i + 1), ...order.slice(0, i)].find((x) => !isKept(x));
-  if (next) select(next.id, { scrollDoc: true, scrollList: true });
-  else { ui.active = null; renderLists(); renderOverlays(); toast(pendingHunks().length ? "这一类都看完了" : "修改都看完了"); }
+  const more = together([h], []), next = after(h, more);
+  letGo();
+  const go = () => accept([h], [], next ? "已保留" : pendingHunks().length > 1 ? "这一类都看完了" : "修改都看完了", more).catch(fail);
+  if (!next) return go();
+  hush(go);
+  look(next);
 }
 
 /** 保留列出的全部；筛选时只动这一类。 */
 function keepAll() {
-  const keys = pendingHunks().filter((h) => matches(h)).map(keyOf), root = ui.projectRoot;
-  const redo = () => { markupSoon(); saveKept(); ui.active = null; hideChangePop(); redraw(); };
-  for (const k of keys) ui.kept.add(k);
-  redo();
-  toast(`已保留 ${keys.length} 处修改`, { undo: () => {
-    if (ui.projectRoot !== root) return;
-    for (const k of keys) ui.kept.delete(k);
-    redo();
-    toast("已撤销");
-  } });
+  const hs = pendingHunks().filter((h) => matches(h));
+  ui.active = null;
+  hideChangePop();
+  accept(hs, [], `已保留 ${hs.length} 处修改`).catch(fail);
 }
 
 /** 数字和引用改成了什么：排在每处修改的最前面，不用从长句里找。 */
@@ -1319,6 +1944,7 @@ function renderFilter(hs) {
     sec.value = ui.only.section ?? "*";
   }
   $("hide-kept").checked = store.get("hideKept", false);
+  $("hide-kept").parentElement.hidden = !hs.some(isKept);
   const n = hs.filter((h) => matches(h) && !isKept(h)).length, left = pendingHunks().length;
   $("change-progress").textContent = !left ? "都已保留" : filtered() ? `${n} / ${left} 处待确认` : `${left} 处待确认`;
   $("btn-keep-all").hidden = $("btn-revert-all").hidden = !n;
@@ -1347,14 +1973,6 @@ async function revertAll() {
   if (await ask(`撤回 ${ids.length} 处修改？`, "这些地方会恢复成修改前的内容，已保留的修改不受影响。撤回后可以撤销。", "全部撤回", true)) await revert(ids);
 }
 
-function stepChange(dir) {
-  const ids = listedHunks().map((h) => h.id);
-  if (!ids.length) return;
-  const i = ids.indexOf(ui.active);
-  hideChangePop();
-  select(ids[i < 0 ? (dir > 0 ? 0 : ids.length - 1) : (i + dir + ids.length) % ids.length], { scrollDoc: true, scrollList: true });
-}
-
 // ---------- 直接改源码 ----------
 async function openEditor() {
   const d = ui.draft;
@@ -1364,17 +1982,38 @@ async function openEditor() {
     const { source } = await api("/api/source/locate", { page: d.page, rects: d.rects, text: d.text, build: ui.loaded, view: ui.view, ...(d.object ? { object: d.object } : {}) });
     const info = ui.pages.find((p) => p.num === d.page);
     cancelComposer();
-    ui.edit = source;
-    $("editor-where").textContent = place(source.file, source.line_start, source.line_end);
-    $("editor-where").title = source.file;
-    $("editor-text").value = source.text;
-    $("editor-text").rows = Math.min(18, Math.max(5, Math.ceil(source.text.length / 60) + source.text.split("\n").length));
-    $("editor-error").textContent = "";
-    $("editor").hidden = false;
+    showEditor(source);
     placePop($("editor"), info, d.rects, 640);
     revealPop($("editor"));
-    $("editor-text").focus({ preventScroll: true });
   } catch (e) { $("composer-error").textContent = e.message; }
+}
+
+function showEditor(source, note = "") {
+  const ta = $("editor-text"), n = source.text.split("\n").length;
+  ui.edit = source;
+  $("editor-where").textContent = place(source.file, source.line_start, source.line_end);
+  $("editor-where").title = source.file;
+  $("editor-note").textContent = note;
+  ta.value = source.text;
+  ta.rows = Math.min(18, Math.max(5, Math.ceil(source.text.length / 60) + n));
+  $("editor-error").textContent = "";
+  $("editor").hidden = false;
+  ta.focus({ preventScroll: true });
+}
+
+/** 编译失败：把出错的那几行打开，在这里改；TeX 停下的那个词先选中。 */
+async function fixError() {
+  const e = ui.state.last_build?.errors?.[0], v = $("viewer"), pop = $("editor");
+  if (!e || !pop.hidden) return;
+  const { source } = await api("/api/source/locate", { near: { file: e.file, line: e.line } });
+  if (ui.draft && !writing()) closeComposer();
+  const said = plainly(e.message, e.near), where = source.line_end > source.line_start ? `第 ${e.line} 行：` : "";
+  showEditor(source, said ? `${where}${said}（${e.message.replace(/[.\s]+$/, "")}）` : `${where}${e.message}`);
+  const w = Math.min(640, v.clientWidth - 24);
+  Object.assign(pop.style, { width: `${w}px`, left: `${v.scrollLeft + (v.clientWidth - w) / 2}px`, top: `${v.scrollTop + 14}px` });
+  const lines = source.text.split("\n"), k = e.line - source.line_start, line = lines[k] ?? "", near = (e.near || "").replace(/^\.{3}/, "");
+  const from = lines.slice(0, k).reduce((n, l) => n + l.length + 1, 0), end = near && line.includes(near) ? line.indexOf(near) + near.length : line.length;
+  $("editor-text").setSelectionRange(from + (near ? Math.max(0, line.lastIndexOf("\\", end - 1), line.lastIndexOf(" ", end - 1) + 1) : 0), from + end);
 }
 
 function closeEditor() {
@@ -1436,12 +2075,11 @@ function renderAi() {
   $("ai-close").hidden = running;
   const text = $("ai-text");
   if (running) { text.textContent = a.ids.length ? `处理 ${a.ids.length} 条批注，回复和修改会陆续出现。` : "改好后这里会自动更新。"; return; }
-  text.textContent = `${a.summary}${/[。.！!？?]$/.test(a.summary) ? "" : "。"}`;
+  const said = el("p", { class: ui.aiOpen === a.finished ? "open" : "", text: `${a.summary}${/[。.！!？?]$/.test(a.summary) ? "" : "。"}` });
+  text.replaceChildren(said);
+  if (said.scrollHeight > said.clientHeight + 2) text.append(el("button", { type: "button", class: "link", text: "看全部", onclick: () => { ui.aiOpen = a.finished; renderAi(); } }));
   const left = a.questions.filter((id) => openComments().some((c) => c.id === id && asks(c)));
-  if (left.length) {
-    text.append(el("div", { class: "where", text: `有 ${left.length} 条批注等你回复：` }));
-    for (const id of left) text.append(el("button", { type: "button", class: "link ask-item", text: openComments().find((c) => c.id === id).body, onclick: () => select(id, { scrollDoc: true, scrollList: true }) }));
-  }
+  if (left.length) text.append(el("button", { type: "button", class: "ai-ask", title: left.length > 1 ? "点一下看一条，再点看下一条" : "", onclick: () => visit(left) }, `${left.length} 条批注等你回复`, icon("next")));
 }
 
 /** AI 刚交回：直接带作者去看结果。 */
@@ -1456,20 +2094,23 @@ function aiFinished() {
     setTab("changes");
     if (!narrow()) showSide(true); // 这时要看 AI 的说明，并逐处取舍
     ui.active = null;
-    stepChange(1);
+    look(listedHunks()[0] || sortedHunks()[0]);
   } else setTab("comments");
 }
 
 // ---------- 右侧：批注 / 修改 两个页签 ----------
-function setTab(tab) {
+function setTab(tab, draw = true) {
   for (const t of ["comments", "changes", "translation"]) {
     $(`tab-${t}`).classList.toggle("on", t === tab);
     $(`tab-${t}`).setAttribute("aria-selected", String(t === tab));
     $(`panel-${t}`).hidden = t !== tab;
   }
   if (tab === "translation") fulltext.opened();
-  if (ui.pages.length && (tab === "translation" || comments().some((c) => c.id === ui.active) || document.querySelector(".tr-mark"))) renderOverlays(); // 便签里要不要带回复框，看右侧列表开没开
+  if (draw && ui.pages.length) sideChanged();
 }
+
+/** 右侧换了页签，或者开了、收了：选中的那条便签里带不带回复框要跟着变；译文页一开一关，论文里标出的段落也跟着变。 */
+const sideChanged = () => renderOverlays(!$("panel-translation").hidden || document.querySelector(".tr-mark") ? null : [ui.active]);
 
 const narrow = () => window.innerWidth <= 960;
 
@@ -1486,8 +2127,8 @@ function showSide(on, keep = false) {
   document.body.classList.toggle("side-hidden", !on);
   if (on && crowded()) document.body.classList.add("left-hidden");
   if (on && !$("panel-translation").hidden) fulltext.opened();
-  if (narrow()) renderOverlays(); // 窄窗口里侧栏浮在页面上，不影响排布
-  else relayout();
+  if (on && ui.state) renderAi(); // 收着的时候量不出说明有没有显示全
+  sideChanged(); // 论文的大小由 ResizeObserver 跟上
 }
 
 /** 刚打开稿件：还没有批注时展开，里面写着怎么用。 */
@@ -1498,7 +2139,7 @@ function firstSide() {
 }
 
 // ---------- 两侧栏的开关和宽度 ----------
-const WIDTH = { left: { css: "--left-w", def: 268, min: 200, max: 520 }, side: { css: "--side-w", def: 372, min: 300, max: 760 } };
+const WIDTH = { left: { css: "--left-w", def: 288, min: 200, max: 520 }, side: { css: "--side-w", def: 372, min: 300, max: 760 } };
 const ROOM = 460; // 中间至少给论文留这么宽
 const leftHidden = () => document.body.classList.contains("left-hidden");
 const sideWidth = (k) => store.get(`width.${k}`) ?? WIDTH[k].def;
@@ -1507,7 +2148,7 @@ const crowded = () => !narrow() && !leftHidden() && !sideHidden() && window.inne
 /** 两栏边线正中的按钮：开着时收起，收起时打开。 */
 function edges() {
   for (const [id, off, name, open, shut] of [["edge-left", leftHidden(), "左侧栏", "prev", "next"], ["edge-side", sideHidden(), "右侧栏", "next", "prev"]]) {
-    const b = $(id).firstElementChild, label = `${off ? "打开" : "收起"}${name}`;
+    const b = $(id).querySelector("button"), label = `${off ? "打开" : "收起"}${name}`;
     if (b.title === label) continue;
     b.title = label;
     b.setAttribute("aria-label", label);
@@ -1527,7 +2168,6 @@ function showLeft(on, keep = false) {
     $("out-list").querySelector('[aria-current="true"]')?.scrollIntoView({ block: "nearest" });
   }
   if (narrow()) renderOverlays();
-  else relayout();
 }
 
 function setWidth(k, w) {
@@ -1540,11 +2180,11 @@ function setWidth(k, w) {
   return px;
 }
 
-/** 侧栏边上的拖动条：拖动时只改栏宽，松手后论文再重新排布；拖到很窄就关上。 */
+/** 侧栏边上的拖动条：论文的大小边拖边跟着变；拖到很窄就关上。 */
 function splitter(id, k, dir, close) {
   const bar = $(id), panel = bar.parentElement;
   let from = null;
-  const commit = (w) => { store.set(`width.${k}`, setWidth(k, w)); if (!narrow()) relayout(); };
+  const commit = (w) => store.set(`width.${k}`, setWidth(k, w));
   bar.addEventListener("pointerdown", (ev) => {
     if (ev.button !== 0) return;
     from = { x: ev.clientX, w: panel.offsetWidth, now: panel.offsetWidth, moved: false };
@@ -1585,8 +2225,8 @@ function focusMark() {
   if (!scope || !(key || id)) return () => {};
   const sel = key && [a.selectionStart, a.selectionEnd];
   return () => {
-    if (a.isConnected) return;
-    const t = scope.querySelector(key ? `[data-draft="${key}"]` : `:is(.item, .balloon)[data-id="${id}"]`);
+    if (document.activeElement === a) return;
+    const t = a.isConnected ? a : scope.querySelector(key ? `[data-draft="${key}"]` : `:is(.item, .balloon)[data-id="${id}"]`);
     t?.focus({ preventScroll: true });
     if (key) t?.setSelectionRange(...sel);
   };
@@ -1610,8 +2250,62 @@ function draftBox(key, initial, attrs) {
   return ta;
 }
 
-const byPos = (a, b) => (a.page || 1e9) - (b.page || 1e9) || a.y - b.y || a.file.localeCompare(b.file) || a.line - b.line;
-const sortedHunks = () => hunks().map((h) => ({ h, page: placeOf(h)?.page, y: placeOf(h)?.rects?.[0]?.[1] ?? 0, file: h.file, line: h.new_lines?.[0] ?? 0 })).sort(byPos).map((x) => x.h);
+// ---------- 批注和修改在论文里的先后；J、K 逐处看 ----------
+const isHunk = (x) => "kinds" in x;
+const spot = (x) => {
+  const at = startOf(x);
+  return { x, page: at?.page, n: at?.n ?? 0, file: x.file || x.anchor?.file || "", line: x.new_lines?.[0] ?? x.anchor?.line_start ?? 0 };
+};
+const byPos = (a, b) => (a.page || 1e9) - (b.page || 1e9) || a.n - b.n || a.file.localeCompare(b.file) || a.line - b.line;
+const inOrder = (xs) => xs.map(spot).sort(byPos).map((s) => s.x);
+const sortedHunks = () => inOrder(hunks());
+
+/** 右侧开着时走列表里的；收起时，页面上标出的批注和修改一起走。 */
+function walk() {
+  const cs = ui.reviewOnly && !sideHidden() ? reviews() : inOrder(visibleComments());
+  if (sideHidden() && ui.margins) return inOrder([...(showNotes() ? cs : []), ...listedHunks()]);
+  return $("panel-changes").hidden ? cs : listedHunks();
+}
+
+const look = (x, note = !listShown()) => { hideChangePop(); select(x.id, { scrollDoc: true, scrollList: true, note }); };
+
+/** 接着选中的那处走；还没选中时，从刚才放下的地方，或正在读的地方开始。 */
+function stepOn(dir) {
+  const xs = walk(), n = xs.length;
+  if (!n) return;
+  let i = xs.findIndex((x) => x.id === ui.active);
+  if (i >= 0 && !gliding && inSight(startOf(xs[i])) === false) i = -1; // 选中的那处已经滚出去了：看的是别处，从眼前开始
+  if (i < 0) {
+    const from = !ui.active && ui.left?.top === $("viewer").scrollTop ? ui.left.at : eyeAt(), next = xs.findIndex((x) => byPos(spot(x), from) > 0);
+    i = dir > 0 ? (next < 0 ? n : next) - 1 : xs.findLastIndex((x) => byPos(spot(x), from) < 0) + 1;
+  }
+  look(xs[(i + dir + n) % n]);
+}
+
+/** 论文里的这一行离视口上边多远（像素）。 */
+const depth = (at) => { const p = ui.pages[at.page - 1]; return p ? p.el.getBoundingClientRect().top + at.rect[1] * p.scale - $("viewer").getBoundingClientRect().top : 0; };
+/** 看不看得见；没有位置的不知道。 */
+const inSight = (at) => (at ? depth(at) > -20 && depth(at) < $("viewer").clientHeight : null);
+
+/** 正在读的地方：眼前最上面的一行。 */
+function eyeAt() {
+  const { top } = $("viewer").getBoundingClientRect(), info = ui.pages.find((p) => p.el.getBoundingClientRect().bottom >= top) || ui.pages.at(-1);
+  const y = info ? (top - info.el.getBoundingClientRect().top) / info.scale : 0;
+  return { page: info?.num, n: info?.side ? rankBelow(info.side, y) : y, file: "", line: 0 };
+}
+
+/** 放下选中的，记住它在哪：再按 J 从这里接着走。 */
+function letGo(at = null) {
+  const x = [...hunks(), ...comments()].find((y) => y.id === ui.active);
+  ui.left = x || at ? { at: at || spot(x), top: $("viewer").scrollTop } : null;
+  ui.active = null;
+}
+
+/** 处理完一处接着看哪一处：次序和 J 一样，只看还等作者定的，跳过刚才连带处理掉的。 */
+function after(x, { hunks: hs, comments: cs }) {
+  const xs = [walk(), inOrder(isHunk(x) ? hunks() : comments())].find((l) => l.includes(x)) || [], i = xs.indexOf(x);
+  return [...xs.slice(i + 1), ...xs.slice(0, i)].find((y) => (isHunk(y) ? !isKept(y) && !hs.includes(y) : handled(y) && !cs.includes(y)));
+}
 
 function listItem(cls, id, onselect, ...children) {
   const li = el("li", { class: `item ${cls} ${ui.active === id ? "active" : ""}`, "data-id": id, tabindex: "0" }, ...children);
@@ -1631,16 +2325,14 @@ function renderCommentList() {
   $("comment-count").textContent = $("rail-comment-count").textContent = nOpen || "";
   const ready = aiRunning() ? 0 : all.filter(handled).length;
   $("btn-close-all").hidden = !ready && nOpen < 2;
-  $("btn-close-all").textContent = ready ? `确认已改的 ${ready} 条` : "全部关闭";
+  $("btn-close-all").textContent = ready ? `确认已改的 ${ready} 条` : "全部解决";
   $("btn-close-all").dataset.handled = ready || "";
   $("ai-hint").hidden = !nOpen || aiRunning() || all.some((c) => c.replies.some((r) => r.actor === "agent")); // 用过一次就不再提示
   $("show-closed-box").hidden = all.length === nOpen;
-  const cs = visibleComments().map((c) => ({ c, page: c.anchor?.page, y: c.anchor?.rects?.[0]?.[1] ?? 0, file: c.anchor?.file || "", line: c.anchor?.line_start ?? 0 })).sort(byPos);
-  if (ui.reviewOnly) return $("comment-list").replaceChildren(...reviewItems());
-  $("comment-list").replaceChildren(...cs.map(({ c }) => renderComment(c)));
-  if (cs.length) return;
-  $("comment-list").append(all.length
-    ? el("li", { class: "guide" }, el("strong", { text: "批注都处理完了" }), "继续在 PDF 上选中文字，可以写新的批注。")
+  const cards = ui.reviewOnly ? reviewCards() : inOrder(visibleComments()).map(commentCard);
+  if (cards.length) return fill($("comment-list"), cards);
+  $("comment-list").replaceChildren(all.length
+    ? el("li", { class: "guide done" }, seal("qi"), el("strong", { text: "批注都处理完了" }), "继续在 PDF 上选中文字，可以写新的批注。")
     : el("li", { class: "guide" }, el("strong", { text: "在 PDF 上写第一条批注" }),
       el("dl", {}, el("dt", {}, "选中", el("mark", { text: "一段文字" })), el("dd", { text: "直接写想怎么改" }),
         el("dt", {}, "点行首的 ", el("kbd", { text: "+" })), el("dd", { text: "自动选中这一整句" }),
@@ -1649,19 +2341,25 @@ function renderCommentList() {
       el("p", { style: "margin-top:14px", text: "写好后，直接对你的 AI 说“处理我的批注”。" })));
 }
 
+/** 批注卡片里会变的都写进 sig：少写一样，那一样变了卡片不会跟着变。 */
+const commentCard = (c) => {
+  const active = ui.active === c.id;
+  return { make: () => renderComment(c), sig: [c.id, uid(c), startOf(c)?.page, ui.reviewOnly, active, active && inNote(), ui.editing === c.id, ui.responding === c.id, ui.placing === c.id, ui.replyTo?.cid === c.id && ui.replyTo.id].join() };
+};
+
 function renderComment(c) {
   const a = c.anchor || {}, active = ui.active === c.id, here = active && !inNote(), closed = c.status === "resolved";
   const li = listItem(closed ? "closed" : "", c.id, () => select(c.id, { scrollDoc: true }),
     el("div", { class: "head" }, badge(c), el("span", { class: "grow" }),
-      el("span", { class: "where", title: a.file ? place(a.file, a.line_start) : "", text: !a.file && c.change ? place(c.change.file) : !a.file ? "整篇稿件" : a.page ? `第 ${a.page} 页` : place(a.file, a.line_start) })));
+      el("span", { class: "where", title: a.file ? place(a.file, a.line_start) : "", text: a.page ? `第 ${startOf(c)?.page || a.page} 页` : a.file ? place(a.file, a.line_start) : c.change ? place(c.change.file) : "整篇稿件" })));
   if (c.review) li.append(el("div", { class: "rv-from", text: reviewLabel(ui.reviewOnly ? { ...c.review, reviewer: "" } : c.review) }));
   const quote = a.selected_text || (a.kind === "region" ? "" : a.source_text) || "";
   if (c.change) li.append(diffNode(c.change));
   else if (quote) li.append(el("blockquote", {}, el("span", { text: quote })));
-  if (a.file && a.locate_status !== "ok" && !closed) li.append(el("div", { class: "where", text: "这里的原文后来改动过，位置可能不准。" }));
+  if (a.file && a.locate_status !== "ok" && !closed && !handled(c)) li.append(el("div", { class: "where", text: "这里的原文后来改动过，位置可能不准。" }));
   if (ui.editing === c.id && !(active && inNote())) { li.append(...editForm(c)); return li; }
   if (handled(c) && a.note === "rewritten" && !c.change && active) li.append(el("div", { class: "now" }, el("span", { class: "who", text: "现在：" }), a.source_text));
-  li.append(el("div", { class: "body" }, here ? replyButton(c, 0) : null, c.body));
+  li.append(el("div", { class: "body" }, here ? replyButton(c, 0) : null, ...prose(c.body)));
   if (c.replies.length) li.append(commentThread(c, here));
   if (c.review) li.append(responseBox(c, here));
   if (!active) return li;
@@ -1688,13 +2386,13 @@ function renderReviewBar() {
   $("rv-progress").textContent = rs.length ? `已回复 ${n} / ${rs.length}` : "";
 }
 
-/** 按审稿人分组；关闭了的也列着，回复还可以改。 */
-function reviewItems() {
+/** 按审稿人分组；解决了的也列着，回复还可以改。 */
+function reviewCards() {
   let who = null;
   return reviews().flatMap((c) => {
-    const head = c.review.reviewer !== who ? [el("li", { class: "rv-head", text: c.review.reviewer || "审稿意见" })] : [];
+    const name = c.review.reviewer || "审稿意见", head = c.review.reviewer !== who ? [{ sig: `from:${name}`, make: () => el("li", { class: "rv-head", text: name }) }] : [];
     who = c.review.reviewer;
-    return [...head, renderComment(c)];
+    return [...head, commentCard(c)];
   });
 }
 
@@ -1717,7 +2415,7 @@ function responseBox(c, active) {
     return box;
   }
   box.append(head(!r.response ? "" : r.by === "author" ? "你写的" : `${r.agent || "AI"} 起草`));
-  if (r.response) box.append(el("div", { class: "resp-text", text: r.response }));
+  if (r.response) box.append(el("div", { class: "resp-text" }, ...prose(r.response)));
   else box.append(el("div", { class: "where", text: "还没有写" }));
   if (r.where.length) box.append(el("div", { class: "where", title: r.where.map((w) => place(w.file, ...w.lines)).join("\n"), text: `回复信里会引用 ${r.where.length} 处改动后的文字` }));
   if (!active) return box;
@@ -1802,8 +2500,12 @@ async function downloadLetter(format) {
   $("letter-dialog").close();
 }
 
-/** 列表和便签都重画。 */
-function redraw() { renderLists(); renderOverlays(); }
+/** 列表和便签都重画。ids：只有这几处变了，别的页不用动。 */
+function redraw(ids = null) {
+  if (hushed) { for (const x of ids || ["*"]) owed.add(x); return; }
+  renderLists();
+  renderOverlays(ids);
+}
 
 const speaker = (r) => r.name || (r.actor === "author" ? "你" : r.agent_name || "AI");
 /** 批注里的某一句：0 是批注本身，其余是回复的 id。 */
@@ -1813,12 +2515,13 @@ const quoted = (c, id) => { const r = sayOf(c, id); return r ? `${speaker(r)}：
 /** 往来的各句；canReply：每句旁边有“回复”。指明了回复哪一句、又不是紧接着上一句的，写出那一句。 */
 const commentThread = (c, canReply) => (c.replies.length ? el("ul", { class: "thread" }, ...c.replies.map((r, i) => {
   const about = r.reply_to !== null && r.reply_to !== (i ? c.replies[i - 1].id : 0) ? quoted(c, r.reply_to) : "";
-  return el("li", { class: r.actor }, canReply ? replyButton(c, r.id) : null, el("span", { class: "who", text: speaker(r) }), about ? el("span", { class: "re", text: about }) : null, r.text);
+  return el("li", { class: r.actor }, canReply ? replyButton(c, r.id) : null, el("span", { class: "who", text: speaker(r) }), about ? el("span", { class: "re", text: about }) : null, ...prose(r.text));
 })) : null);
 
 const replyButton = (c, id) => el("button", { type: "button", class: "re-btn", text: "回复", "aria-label": `回复这一句：${quoted(c, id)}`, onclick: () => {
+  const was = ui.replyTo?.cid;
   ui.replyTo = { cid: c.id, id };
-  redraw();
+  redraw([was, c.id]);
   focusDraft(`reply:${c.id}`);
 } });
 
@@ -1827,99 +2530,149 @@ function replyForm(c) {
   const to = ui.replyTo?.cid === c.id && sayOf(c, ui.replyTo.id) ? ui.replyTo.id : null;
   if (to === null && (!c.replies.length || c.status === "resolved")) return null;
   const key = `reply:${c.id}`, ta = draftBox(key, "", { rows: "2", placeholder: c.status === "resolved" ? "回复后会重新打开这条批注" : to === null && handled(c) ? "还不满意就写在这里，AI 会接着改" : to === null && asks(c) ? "回复 AI" : to === null ? "补充说明" : "回复这一句", "aria-label": "回复" });
-  const stop = () => { ui.replyTo = null; redraw(); };
+  const stop = () => { ui.replyTo = null; redraw([c.id]); };
   const send = async () => {
-    if (!ta.value.trim() || ui.saving) return;
-    ui.saving = true;
+    const text = ta.value.trim(), about = ui.replyTo;
+    if (!text) return;
+    ui.drafts.delete(key);
+    ui.replyTo = null;
+    const said = { id: -1, actor: "author", agent_name: null, text, created_at: Date.now() / 1000, reply_to: to };
     try {
-      await api(`/api/comments/${c.id}/reply`, { text: ta.value.trim(), to });
-      ui.drafts.delete(key);
-      ui.replyTo = null;
-    } finally { ui.saving = false; } // 存好就放开：刷新还没完时，接着写的下一条也能发
-    await refresh(true);
-    redraw();
+      await keepAs(c.id, (x) => ({ ...x, status: x.status === "in_progress" ? x.status : "pending", replies: [...x.replies, said] }), "reply", { text, to });
+    } catch (e) { ui.drafts.set(key, text); ui.replyTo = about; redraw(); throw e; }
   };
   submitKeys(ta, send, to === null ? null : stop);
   return { nodes: [to === null ? null : el("div", { class: "re-to" }, el("span", { class: "re", text: quoted(c, to) }),
-    el("button", { type: "button", class: "quiet", text: "取消", onclick: stop })), ta].filter(Boolean), button: act("回复", send, { class: "primary" }) };
+    el("button", { type: "button", class: "quiet", text: "取消", onclick: stop })), ta].filter(Boolean), button: act("回复", send, { class: "primary send", title: "Ctrl+Enter" }) };
 }
 
 function editForm(c) {
   const key = `edit:${c.id}`, ta = draftBox(key, c.body, { rows: "3", "aria-label": "修改批注" });
   const done = () => { ui.editing = null; ui.drafts.delete(key); };
   const save = async () => {
-    if (!ta.value.trim()) return;
-    await api(`/api/comments/${c.id}/edit`, { body: ta.value.trim() });
+    const body = ta.value.trim();
+    if (!body) return;
     done();
-    await refresh(true);
-    redraw();
+    try { await keepAs(c.id, (x) => ({ ...x, body }), "edit", { body }); } catch (e) { ui.editing = c.id; ui.drafts.set(key, body); redraw(); throw e; }
   };
-  const stop = () => { done(); redraw(); };
+  const stop = () => { done(); redraw([c.id]); };
   submitKeys(ta, save, stop);
   return [ta, el("div", { class: "actions" }, act("保存", save, { class: "primary" }), act("取消", stop))];
 }
 
-/** 回复、关闭、编辑、删除：右侧列表和页边便签共用。 */
+/** 回复、解决、编辑、删除：右侧列表和页边便签共用。 */
 function commentActions(c) {
   const reply = replyForm(c);
   if (c.status === "resolved") return [...(reply?.nodes || []), el("div", { class: "actions" }, reply?.button, act("重新打开", () => post(`/api/comments/${c.id}/reopen`, {})), act("删除", () => removeComment(c), { class: "quiet" }))];
   const actions = el("div", { class: "actions" }, reply?.button), out = [...(reply?.nodes || []), actions];
-  actions.append(handled(c) ? act("确认", () => post(`/api/comments/${c.id}/resolve`, {}), { title: "改得没问题，关闭这条批注" })
-    : act("关闭", () => post(`/api/comments/${c.id}/resolve`, {}), { title: "不再需要处理" }));
+  const ok = handled(c) ? act("确认", () => closeComment(c, true), { class: "keep", title: "改得没问题，标为已解决，接着看下一条（A）" })
+    : act("解决", () => closeComment(c), { title: "不用再处理了" });
+  if (handled(c)) ok.prepend(icon("check"));
+  actions.append(ok);
   if (c.status !== "in_progress") {
-    actions.append(act("编辑", () => { ui.editing = c.id; redraw(); focusDraft(`edit:${c.id}`); }, { class: "quiet" }),
+    actions.append(act("编辑", () => startEdit(c), { class: "quiet", title: "E" }),
       act("删除", () => removeComment(c), { class: "quiet" }));
   }
   return out;
 }
 
+function startEdit(c) {
+  const was = ui.editing;
+  ui.editing = c.id;
+  redraw([was, c.id]);
+  focusDraft(`edit:${c.id}`);
+}
+
+/** 先在页面上改好，再存，手不用等；没存上就恢复原样。change 收到现在的批注，返回改过的。marks：一起变了的修改。 */
+async function commit(change, path, body, marks = []) {
+  const before = comments();
+  ui.inflight++;
+  ui.state.comments = change(before);
+  redraw(marks);
+  try {
+    await api(path, body);
+  } catch (e) {
+    ui.state.comments = before;
+    redraw(marks);
+    throw e;
+  } finally { landed(); }
+  await refresh(true);
+}
+/** 存完了：存之前就发出去的查询，带回来的是旧状态，不要。 */
+function landed() {
+  ui.inflight--;
+  ui.appliedSeq = ui.reqSeq + 1;
+}
+const keepAs = (id, change, action, body = {}) => commit((cs) => cs.map((c) => (c.id === id ? change(c) : c)), `/api/comments/${id}/${action}`, body);
+
+/** 解决或删除之后点“撤销”：回到之前的状态。 */
+const undoClose = (ids) => ({ undo: async () => {
+  try {
+    await post("/api/comments/undo", { ids });
+    toast("已撤销");
+    if (ids.length === 1) select(ids[0], { note: ui.at === "note" || !listShown() });
+  } catch (e) { fail(e); }
+} });
+
+/** 标为解决，不再问一遍：点错了可以撤销。next：接着看 AI 改好的下一条。 */
+async function closeComment(c, next = false) {
+  const ok = handled(c), at = ui.at, more = together([], [c]), then = next && ok ? after(c, more) : null;
+  if (ui.active === c.id) letGo();
+  const go = () => accept([], [c], !ok ? "已标为解决" : then || !next ? "已确认" : "AI 改过的都确认了", more), saved = then ? hush(go) : go();
+  if (then) look(then, at === "note");
+  await saved;
+}
+
 async function removeComment(c) {
-  if (!(await ask("删除这条批注？", c.body.slice(0, 120), "删除", true))) return;
-  await post(`/api/comments/${c.id}/delete`, {});
+  if (ui.active === c.id) letGo();
+  const saved = commit((cs) => cs.filter((x) => x.id !== c.id), `/api/comments/${c.id}/delete`, {});
+  toast("已删除批注", undoClose([c.id]));
+  await saved;
+}
+
+/** 确认 AI 已改的，或全部解决。 */
+async function closeAll() {
+  const some = !!$("btn-close-all").dataset.handled, cs = openComments().filter((c) => !some || handled(c));
+  ui.active = null;
+  await accept([], cs, some ? `已确认 ${cs.length} 条批注` : `${cs.length} 条批注已标为解决`);
 }
 
 function renderChangeList() {
   const g = git(), sum = $("change-summary"), list = $("change-list");
   const hs = sortedHunks(), left = pendingHunks().length;
+  const say = (...what) => list.replaceChildren(el("li", { class: "guide" }, ...what));
   sum.replaceChildren();
-  list.replaceChildren();
   $("change-count").textContent = $("rail-change-count").textContent = left || "";
   $("change-nav").hidden = !hs.length;
   renderFilter(hs);
   $("btn-revert-all").disabled = aiRunning();
   sum.hidden = !ui.cmp?.data;
   if (!g?.enabled) {
-    list.append(el("li", { class: "guide" }, el("strong", { text: "还没有版本记录" }), "开启后，每一版改了哪里都会标在 PDF 上，可以逐处撤回。",
-      el("div", {}, el("button", { type: "button", text: "开启版本记录", onclick: gitInit }))));
-    return;
+    return say(el("strong", { text: "还没有版本记录" }), "开启后，每一版改了哪里都会标在 PDF 上，可以逐处撤回。",
+      el("div", {}, el("button", { type: "button", text: "开启版本记录", onclick: gitInit })));
   }
-  if (!ui.cmp?.data) {
-    list.append(el("li", { class: "guide", text: ui.cmp?.error ? `没能完成对比：${ui.cmp.error}` : "编译后，这里会列出与所选版本不同的地方。" }));
-    return;
-  }
+  if (!ui.cmp?.data) return say(ui.cmp?.error ? `没能完成对比：${ui.cmp.error}` : ui.state.shown_build ? "正在对比" : "编译后，这里会列出与所选版本不同的地方。");
   const d = ui.cmp.data;
   sum.append(el("div", {}, "与", el("strong", { text: `「${d.base.subject}」` }), "对比", el("span", { class: "where", text: `，${fmtTime(d.base.time)}` })));
   if (!g.build_matches_head) sum.append(el("div", { class: "where", text: "包含还没有保存为版本的改动" }));
-  for (const c of d.between) {
-    sum.append(el("div", { class: "commit", title: c.short, text: c.body ? `${c.subject}\n${c.body}` : c.subject }));
-  }
-  if (!hs.length) {
-    list.append(el("li", { class: "guide" }, el("strong", { text: "没有改动" }), "当前内容和所选版本一样。在顶部“对比”里可以换一个更早的版本。"));
-    return;
-  }
-  const talk = changeComments(hs), why = changeReasons(hs);
-  const listed = listedHunks();
-  if (!listed.length) list.append(el("li", { class: "guide" }, el("strong", { text: "这里的修改都已保留" }), "取消“隐藏已保留”，或选“全部”，可以看到其他修改。"));
-  for (const h of listed) {
-    const page = placeOf(h)?.page, active = ui.active === h.id;
-    list.append(listItem(`change ${isKept(h) ? "kept" : ""}`, h.id, () => select(h.id, { scrollDoc: true }),
-      el("div", { class: "head" }, el("span", { text: page ? `第 ${page} 页` : "不在 PDF 中显示" }), isKept(h) ? el("span", { text: "已保留" }) : null,
-        KIND[h.kind] ? el("span", { text: KIND[h.kind] }) : null,
-        el("span", { class: "grow" }), el("span", { class: "where", title: h.file, text: where(h) })),
-      factsLine(h), diffNode(h), ...(active || !isKept(h) ? why.get(h.id).filter((c) => !talk.get(h.id).includes(c)).map((c) => reasonLine(c, active)) : []),
-      active || !isKept(h) ? el("div", { class: "actions" }, ...changeButtons(h), el("span", { class: "grow" }), commentButton(h)) : null,
-      changeThread(h, talk.get(h.id))));
-  }
+  for (const c of d.between.slice(0, 3)) sum.append(el("div", { class: "commit", title: c.body || c.short, text: c.subject }));
+  if (d.between.length > 3) sum.append(el("div", { class: "where", text: `另有 ${d.between.length - 3} 个版本` }));
+  if (!hs.length) return say(el("strong", { text: "没有改动" }), "当前内容和所选版本一样。在顶部“对比”里可以换一个更早的版本。");
+  const listed = listedHunks(), talk = changeComments(hs), why = changeReasons(hs);
+  if (!listed.length) return say(el("strong", { text: "这里的修改都已保留" }), "取消“隐藏已保留”，或选“全部”，可以看到其他修改。");
+  fill(list, listed.map((h) => changeCard(h, why.get(h.id).filter((c) => !talk.get(h.id).includes(c)), talk.get(h.id))));
+}
+
+/** 一处修改的卡片。why：按哪几条批注改的；talk：对这处修改的评论。会变的都写进 sig。 */
+function changeCard(h, why, talk) {
+  const page = placeOf(h)?.page, active = ui.active === h.id, kept = isKept(h), open = active || !kept;
+  return { sig: [h.id, uid(h), page, active, kept, aiRunning(), ui.commenting === keyOf(h), why.map(uid), "/", talk.map(uid)].join(), make: () => listItem(`change ${kept ? "kept" : ""}`, h.id, () => select(h.id, { scrollDoc: true }),
+    el("div", { class: "head" }, el("span", { text: page ? `第 ${page} 页` : "不在 PDF 中显示" }), kept ? el("span", { text: "已保留" }) : null,
+      KIND[h.kind] ? el("span", { text: KIND[h.kind] }) : null,
+      el("span", { class: "grow" }), el("span", { class: "where", title: h.file, text: where(h) })),
+    factsLine(h), diffNode(h), ...(open ? why.map((c) => reasonLine(c, active)) : []),
+    open ? el("div", { class: "actions" }, ...changeButtons(h), el("span", { class: "grow" }), commentButton(h)) : null,
+    changeThread(h, talk)) };
 }
 
 async function post(path, body) {
@@ -1929,22 +2682,28 @@ async function post(path, body) {
 
 /** 选中批注或修改：右侧与 PDF 互相定位。 */
 function select(id, { scrollDoc = false, scrollList = false, note = false } = {}) {
+  if (!fulltext.shown()) fulltext.clear(); // 页边展开着的译文收起，把地方让出来
+  const was = ui.active;
   ui.active = id;
   ui.at = note ? "note" : "list";
   const h = hunks().find((x) => x.id === id);
   if (!h && ui.reviewOnly && !reviews().some((c) => c.id === id)) ui.reviewOnly = false;
   if (h && !matches(h)) ui.only = { kind: null, section: null }; // 在 PDF 上点了别类的修改
   if (scrollList) {
-    setTab(h ? "changes" : "comments");
+    setTab(h ? "changes" : "comments", false);
     if (!h && !ui.margins) showSide(true); // 没有页边批注时，内容只能在右侧看
   }
   renderLists();
-  renderOverlays();
+  renderOverlays([was, id]);
   if (scrollList) document.querySelector(`#sidebar .item[data-id="${id}"]`)?.scrollIntoView({ block: "nearest" });
   if (!scrollDoc) return;
-  const pos = h ? placeOf(h) : comments().find((c) => c.id === id)?.anchor;
-  if (pos?.page && pos.rects?.[0]) goTo(pos.page, pos.rects[0][1], 1 / 3, !matchMedia("(prefers-reduced-motion: reduce)").matches);
-  if (h && sideHidden()) showChangePop(h, ui.pages.find((p) => p.num === pos?.page), false); // 右侧收起时，在页面上取舍
+  const x = h || comments().find((c) => c.id === id), at = x && startOf(x), y = at && depth(at) / $("viewer").clientHeight;
+  if (at && !(y > 0.12 && y < 0.6)) { // 已经在眼前了，就不滚
+    goTo(at.page, at.rect[1], 1 / 3, true);
+    ui.sight = null; // 按停下来以后看得见的地方放
+    arrange(ui.pages[at.page - 1]);
+  }
+  if (h && sideHidden()) showChangePop(h, ui.pages[at?.page - 1], false); // 右侧收起时，在页面上取舍
 }
 
 async function saveGeneral(ev) {
@@ -2003,8 +2762,8 @@ function showObjectHover(info, obj) {
     openComposer(objectDraft(info, obj));
   });
   hoverBox = el("div", { class: "obj-hover", "data-key": key }, btn);
-  Object.assign(hoverBox.style, px(pdfRectToCss(obj.kind === "equation" ? trimFrame(info, obj.bbox) : obj.bbox, info.scale)));
-  info.el.append(hoverBox);
+  Object.assign(hoverBox.style, pdfRectToCss(obj.kind === "equation" ? trimFrame(info, obj.bbox) : obj.bbox));
+  info.sheet.append(hoverBox);
 }
 
 /** 从图表移向上方的按钮时，中间有几个像素的空隙，不能就此收起。 */
@@ -2027,6 +2786,7 @@ function linesOf(info) {
       const [x0, y0, x1, y1] = clientRectToPdf(n.parentElement.getBoundingClientRect(), pb, info.scale, info.size);
       return { x0, y0, x1, y1, text: n.data };
     });
+    info.words = info.boxes.map((b, i) => ({ ...b, node: info.nodes[i] })).filter((b) => b.text.trim() && b.x1 > b.x0);
     info.lines = groupLines(info.boxes, info.size[0]).map((l) => ({ ...l, page: info.num }));
     for (const p of ui.pages) if (Math.abs(p.num - info.num) === 1) sideLines(p); // 句子可能跨页
   }
@@ -2115,7 +2875,7 @@ function showLineAdd(info, pt) {
   const btn = el("button", { type: "button", class: "line-add", title: what, "aria-label": what }, icon("plus"));
   const clear = () => info.overlay.querySelectorAll(".preview").forEach((n) => n.remove());
   btn.addEventListener("mousedown", (ev) => ev.preventDefault());
-  btn.addEventListener("mouseenter", () => { clear(); clearTimeout(restTimer); for (const r of lineTarget(info, i, lineAdd?.at)?.rects || []) info.overlay.append(box(info, "hl pending-new preview", r)); });
+  btn.addEventListener("mouseenter", () => { clear(); clearTimeout(restTimer); for (const r of lineTarget(info, i, lineAdd?.at)?.rects || []) info.overlay.append(box("hl pending-new preview", r)); });
   btn.addEventListener("mouseleave", clear);
   btn.addEventListener("click", async (ev) => {
     ev.stopPropagation();
@@ -2170,6 +2930,7 @@ function formulaAt(info, pt, blank) {
 }
 
 function onPointerDown(ev) {
+  unpeek();
   if (ev.button !== 0 || ev.target.closest(".popover, .obj-btn, .line-add, .balloon")) return;
   const info = pageInfoAt(ev.target);
   hideChangePop();
@@ -2239,14 +3000,16 @@ function onPointerMove(ev) {
   if (ui.down?.from && ev.buttons & 1) return dragText(ev.clientX, ev.clientY);
   if (ui.drag) {
     const { info, start: s, box: d } = ui.drag, cur = toPdf(ev, info);
-    Object.assign(d.style, px(pdfRectToCss([Math.min(s[0], cur[0]), Math.min(s[1], cur[1]), Math.max(s[0], cur[0]), Math.max(s[1], cur[1])], info.scale)));
+    Object.assign(d.style, pdfRectToCss([Math.min(s[0], cur[0]), Math.min(s[1], cur[1]), Math.max(s[0], cur[0]), Math.max(s[1], cur[1])]));
     return;
   }
-  if (ev.buttons || !ev.target.closest?.("#pages") || ev.target.closest(".balloon, .obj-btn, .line-add")) return;
+  if (ev.buttons || !ev.target.closest?.("#pages") || ev.target.closest(".balloon, .obj-btn, .line-add")) return ev.target.closest?.(".balloon") ? undefined : pointAt(null);
   const info = pageInfoAt(ev.target);
-  const pt = info && toPdf(ev, info);
-  const onMark = !!(info && (hitAt(info, pt, "comment") || hitAt(info, pt, "change") || barAt(info, pt)));
-  $("pages").classList.toggle("on-comment", onMark);
+  const pt = info && toPdf(ev, info), link = info && linkAt(info, pt);
+  const note = info && !link && hitAt(info, pt, "comment"), onMark = !!(note || (info && !link && (hitAt(info, pt, "change") || barAt(info, pt))));
+  pointAt(note?.id ?? null);
+  pointLink(info, link || null);
+  $("pages").classList.toggle("on-comment", onMark || !!link);
   if (nearHover(ev) || nearLineAdd(ev)) return clearTimeout(restTimer);
   if (info) showLineAdd(info, pt);
   else hideLineAdd();
@@ -2316,9 +3079,9 @@ function commentDouble(ev) {
 function clickAt(ev) {
   const sel = window.getSelection();
   if (sel && !sel.isCollapsed) return;
-  const info = pageInfoAt(document.elementFromPoint(ev.clientX, ev.clientY));
+  const info = pageInfoAt(document.elementFromPoint(ev.clientX, ev.clientY)), pt = info && toPdf(ev, info), link = info && linkAt(info, pt);
+  if (link) return follow(info, link).catch(fail);
   if (!info || writing()) return;
-  const pt = toPdf(ev, info);
   const translation = () => { // 点哪一句，译文就跟到哪一句
     const lines = linesOf(info), i = lines.findIndex((l) => pt[0] >= l.x0 - 2 && pt[0] <= l.x1 + 2 && pt[1] >= l.y0 - 1 && pt[1] <= l.y1 + 1);
     return fulltext.clicked(info.num, pt, i < 0 || objectOfLine(info, lines[i]) ? "" : lineTarget(info, i, pt[0])?.text);
@@ -2326,7 +3089,9 @@ function clickAt(ev) {
   // 开着译文时，点正文一律先看译文；修改点左侧竖线，批注点便签，或在右侧列表里点
   const bar = barAt(info, pt);
   if (!bar && (fulltext.shown() || fulltext.notesOn()) && translation()) {
-    if (ui.active) { ui.active = null; renderLists(); renderOverlays(); }
+    const had = ui.active;
+    ui.active = null;
+    if (had) redraw([had]);
     return;
   }
   const c = bar ? null : hitAt(info, pt, "comment"), h = bar || hitAt(info, pt, "change");
@@ -2334,11 +3099,11 @@ function clickAt(ev) {
   if (h) {
     select(h.id, { scrollList: true });
     showChangePop(h, info);
-  } else if (ui.active) { // 点空白处：取消选中
-    ui.active = null;
-    renderLists();
-    renderOverlays();
-  } else fulltext.clear();
+  } else {
+    const had = ui.active;
+    letGo({ page: info.num, n: info.side ? rank(info.side, [...pt, ...pt]) : pt[1], file: "", line: 0 }); // 点空白处：取消选中；再按 J 从点的地方往下
+    if (had) redraw([had]); else fulltext.clear();
+  }
 }
 
 function commentSelection() {
@@ -2368,7 +3133,8 @@ function openComposer(draft) {
   hideLineAdd();
   showObjectHover(null, null);
   $("composer").hidden = false;
-  $("composer-where").textContent = [`第 ${draft.page} 页`, draft.label].filter(Boolean).join("，");
+  $("composer-where").textContent = draft.label || "";
+  $("composer-where").hidden = !draft.label;
   $("composer-quote").textContent = draft.text || "";
   $("composer-quote").hidden = !draft.text;
   $("composer-error").textContent = "";
@@ -2379,7 +3145,7 @@ function openComposer(draft) {
   placeComposer();
   drawNear(draft.page);
   $("composer-body").focus({ preventScroll: true });
-  revealPop($("composer"));
+  if (!ui.slip) revealPop($("composer"));
 }
 
 // ---------- 翻译 ----------
@@ -2595,7 +3361,7 @@ async function testTranslate() {
 
 function placeComposer() {
   const info = ui.pages.find((p) => p.num === ui.draft.page);
-  if (info) placePop($("composer"), info, ui.draft.rects, 390);
+  if (info) placeSlip($("composer"), info, ui.draft.rects, 340);
 }
 
 function closeComposer() {
@@ -2603,46 +3369,70 @@ function closeComposer() {
   clearTranslation();
   ui.draft = null;
   $("composer").hidden = true;
+  dropSlip($("composer"));
   $("composer-body").value = "";
   if (page) drawNear(page);
 }
 
 /** 重画这一页和前后页：句子跨页时两页都有标记。 */
-function drawNear(num) { for (const p of ui.pages) if (Math.abs(p.num - num) <= 1) drawPage(p); }
+function drawNear(num) { drawPages(ui.pages.filter((p) => Math.abs(p.num - num) <= 1)); }
 
-function cancelComposer() {
+function cancelComposer(then = null) {
   closeComposer();
   window.getSelection()?.removeAllRanges();
+  then?.();
   catchUp();
 }
 
-/** 取消或按 Esc：写了内容时先确认，避免误触丢失。 */
-async function dismissComposer() {
-  if ($("composer-body").value.trim() && !(await ask("放弃这条批注？", "写的内容还没有保存。", "放弃", true))) { $("composer-body").focus(); return; }
-  cancelComposer();
+/** 取消或按 Esc。写了内容的可以撤销，不用先问。 */
+function dismissComposer() {
+  const d = ui.draft, text = $("composer-body").value;
+  ui.shelf = d && text.trim() ? () => { hideToast(); reopen(d, text); } : null;
+  cancelComposer(() => ui.shelf && toast("没有保存这条批注", { undo: ui.shelf }));
 }
 
+function reopen(d, text, error = "") {
+  if (ui.draft) return;
+  openComposer(d);
+  $("composer-body").value = text;
+  $("composer-error").textContent = error;
+  placeComposer();
+}
+
+let temps = 0;
+/** 写好就落在页边，存在后台；没存上时纸条带着原来的字回来。 */
 async function saveComposer(ev) {
   ev.preventDefault();
-  const body = $("composer-body").value.trim();
-  if (!body || !ui.draft || ui.saving) return;
-  ui.saving = true;
+  const text = $("composer-body").value.trim(), d = ui.draft;
+  if (!text || !d) return;
+  const c = { id: `new${++temps}`, body: text, status: "pending", version: 1, replies: [], submissions: [], change: null, review: null,
+    anchor: { kind: d.object || !d.text ? "region" : "text", page: d.page, rects: d.rects, selected_text: d.text || null, source_text: null, file: "", locate_status: "ok", note: null } };
+  const first = !comments().length;
+  ui.inflight++; // 关掉纸条时会想换上新的编译结果：等存好再说
+  cancelComposer();
+  if (!showNotes()) { store.set("notes", true); renderShow(); } // 刚写的批注要看得见
+  ui.active = null;
+  ui.fresh = { id: c.id, at: performance.now() };
+  ui.state.comments = [...comments(), c];
+  setTab("comments");
+  redraw();
+  if (store.get("panel") === null && ui.margins && first) showSide(false); // 写好第一条就知道怎么用了，内容在页边
+  const show = () => document.querySelector(`#comment-list .item[data-id="${c.id}"]`)?.scrollIntoView({ block: "nearest" });
+  show();
   try {
-    const { page, rects, text, object } = ui.draft;
-    const data = await api("/api/comments", { page, rects, text, body, build: ui.loaded, view: ui.view, ...(object ? { object } : {}) });
-    ui.deferred = false;
-    cancelComposer();
-    ui.saving = false; // 存好就放开：刷新还没完时，接着写的下一条也能存
-    if (!showNotes()) { store.set("notes", true); renderShow(); } // 刚写的批注要看得见
-    await refresh(true);
-    select(data.comment.id);
-    setTab("comments");
-    if (store.get("panel") === null && ui.margins && comments().length === 1) showSide(false); // 写好第一条就知道怎么用了，内容在页边
-    document.querySelector(`#sidebar .item[data-id="${data.comment.id}"]`)?.scrollIntoView({ block: "nearest" });
+    const { comment } = await api("/api/comments", { page: d.page, rects: d.rects, text: d.text, body: text, build: ui.loaded, view: ui.view, ...(d.object ? { object: d.object } : {}) });
+    for (const m of noteAt.values()) if (m.has(c.id)) m.set(comment.id, m.get(c.id)); // 有了正式的编号，便签还在原处
+    if (ui.active === c.id) ui.active = comment.id;
+    if (ui.fresh?.id === c.id) ui.fresh.id = comment.id;
+    c.id = comment.id;
   } catch (e) {
-    ui.saving = false;
-    $("composer-error").textContent = e.message;
-  }
+    ui.state.comments = comments().filter((x) => x !== c);
+    redraw();
+    reopen(d, text, e.message);
+    return;
+  } finally { landed(); }
+  await refresh(true);
+  show();
 }
 
 // ---------- 版本：保存、初始化 ----------
@@ -2690,6 +3480,7 @@ function resetForProject(project) {
   hideToast();
   closeFind();
   ui.pages = [];
+  noteAt.clear();
   $("pages").replaceChildren();
   $("editor").hidden = true;
   Object.assign(ui, { progress: null, outline: [], secAt: null });
@@ -2833,7 +3624,7 @@ function renderPaperMenu(focus = false) {
       el("span", { class: "pm-name" }, el("strong", { text: p.label }), p.title ? el("span", { class: "where", text: p.title }) : null), el("span", { class: "pm-facts" }, ...facts)));
   }));
   $("pm-none").hidden = shown.length > 0;
-  $("pm-none").textContent = q ? "没有名称或标题相符的稿件。" : "还没有打开过稿件。";
+  $("pm-none").textContent = q ? "没有名称或标题相符的稿件。" : ui.papers.length ? "文件夹找不到了。改了名或挪了位置的，打开新的文件夹，批注会接过来。" : "还没有打开过稿件。";
   const buttons = [...list.querySelectorAll("button")];
   if (at) buttons.find((b) => b.dataset.path === at)?.focus({ focusVisible: false });
   else if (focus) (buttons.find((b) => !b.hasAttribute("aria-current")) || buttons[0] || $("pm-open")).focus();
@@ -2885,7 +3676,7 @@ function renderPapers() {
 }
 
 function paperRow(p) {
-  const here = p.path === ui.projectRoot, g = p.progress, broken = p.missing ? "找不到这个文件夹。移动或改名后请重新打开；在移动硬盘上时，接上就会恢复。" : p.error;
+  const here = p.path === ui.projectRoot, g = p.progress, broken = p.missing ? "找不到这个文件夹。改了名或挪了位置的，打开新的文件夹，批注会接过来；在移动硬盘上的，接上就会恢复。" : p.error;
   const td = (name, ...x) => el("td", { "data-name": x.some(Boolean) ? name : null }, ...x);
   const drop = here ? null : el("button", { type: "button", class: "quiet icon", "data-key": `x:${p.path}`, "aria-label": `从列表移除 ${p.label}`, title: "从列表移除，不删除稿件", onclick: () => forgetPaper(p).catch(papersError) }, icon("close"));
   const name = el("td", {}, el("button", { type: "button", class: "pp-go", "data-key": `go:${p.path}`, title: p.path, disabled: p.missing, text: p.label, onclick: () => { $("papers-dialog").close(); if (p.path !== ui.projectRoot) openFolder(p.path); } }),
@@ -2957,6 +3748,7 @@ async function afterOpen(res) {
   $("open-path").value = "";
   $("project-dialog").close();
   await refresh(true);
+  if (res.moved_from) toast(`这份稿件原来在 ${res.moved_from}，批注、进度和译文都接过来了`);
   if (res.detected?.ambiguous) await openSettings(res.detected);
   else if (!ui.state.last_build) await build();
 }
@@ -3049,16 +3841,7 @@ async function trustRc() {
   } catch (e) { $("settings-error").textContent = e.message; }
 }
 
-// ---------- 工具栏 ----------
-function relayout(dy = 0) { if (ui.doc && ui.loaded) layoutPages(dy).catch(fail); }
-
-function zoom(factor, dy = $("viewer").clientHeight / 3) {
-  ui.fit = factor === null;
-  if (!ui.fit) ui.scale = Math.min(4, Math.max(0.3, Math.round(ui.scale * factor * 50) / 50));
-  store.set("zoom", ui.fit ? null : ui.scale);
-  relayout(dy);
-}
-
+// ---------- 编译和进度 ----------
 function build() {
   if (ui.building) return ui.building.promise;
   const mine = ui.building = { start: Date.now(), promise: null };
@@ -3090,7 +3873,7 @@ function buildDone() {
 function tick() {
   if (ui.building) {
     const s = (Date.now() - ui.building.start) / 1000, usual = ui.state?.last_build?.seconds || 10;
-    $("build-label").textContent = s < 1 ? "编译中" : `编译中 ${fmtSeconds(s)}`;
+    $("build-label").textContent = s < 1 ? "编译中" : fmtSeconds(s); // 图标在转，写已用的时间就够了；字短，顶栏不来回挪
     progress(s, usual);
   } else if (ui.rev?.busy) {
     const s = (Date.now() - ui.rev.start) / 1000, usual = store.get(`revSeconds:${ui.projectRoot}`) || 1.4 * (ui.state?.last_build?.seconds || 5);
@@ -3099,6 +3882,7 @@ function tick() {
   } else progress(0, 0);
   const a = ui.state?.ai;
   if (a?.status === "running") $("ai-time").textContent = fmtSeconds(Date.now() / 1000 - a.started);
+  catchUp(); // 例如“撤销”过了时限，攒着的新结果这时换上
 }
 
 /** 工具栏下缘的进度线，参考上次用时；只是估计，不会走满。 */
@@ -3144,6 +3928,11 @@ function toggleMenu(on = $("more-menu").hidden) {
 // ---------- 查找 ----------
 function openFind() {
   if (!ui.loaded) return;
+  if (ui.draft?.text && ui.draft.text.length <= 80 && !$("composer-body").value.trim()) { // 刚选中的字：就找它
+    $("find-text").value = ui.draft.text;
+    closeComposer();
+    window.getSelection()?.removeAllRanges();
+  }
   $("find-bar").hidden = false;
   $("find-text").focus();
   $("find-text").select();
@@ -3165,8 +3954,10 @@ function showHit(scroll) {
   const here = find.paint(ui.pages), hit = find.current();
   if (!hit || !scroll) return;
   if (!here) return goTo(hit.page); // 该页渲染后会再次调用，滚动到准确位置
-  const r = here.getBoundingClientRect(), vb = $("viewer").getBoundingClientRect();
-  if (r.top < vb.top + 60 || r.bottom > vb.bottom - 40) $("viewer").scrollBy({ top: r.top - vb.top - vb.height / 3 });
+  const v = $("viewer"), r = here.getBoundingClientRect(), vb = v.getBoundingClientRect(), to = v.scrollTop + r.top - vb.top - vb.height / 3;
+  if (r.top > vb.top + 60 && r.bottom < vb.bottom - 40) return;
+  depart(to);
+  v.scrollTop = to;
 }
 
 function stepFind(dir) {
@@ -3183,12 +3974,39 @@ function submitKeys(ta, save, cancel) {
   });
 }
 
+let tabbed = false; // 焦点是用 Tab 走过来的，还是鼠标点出来的
+const PAGING = new Set(["PageDown", "PageUp", "Home", "End", "ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight", " "]);
+/** 翻阅的键随时管用，不必先点一下论文。只有用 Tab 走到了能滚动的列表里、停在按钮上按空格时，才归它们用；鼠标点过的不算。 */
+function pageKey(ev) {
+  const v = $("viewer"), at = ev.target;
+  if (ev.defaultPrevented || !ui.pages.length || (ev.key === " " && tabbed && at.closest("button, a, summary, [role=link]"))) return;
+  unpeek();
+  const side = { ArrowLeft: -1, ArrowRight: 1 }[ev.key];
+  if (side) { // 左右：整页翻；页面比窗口宽时，照常左右移动
+    if ((at !== document.body && !v.contains(at)) || v.scrollWidth > v.clientWidth + 1) return;
+    const i = ui.pages.indexOf(currentPage()), inside = v.scrollTop - scrollFor(ui.pages[i]) > 60;
+    ev.preventDefault();
+    return glide(scrollFor(ui.pages[Math.max(0, Math.min(ui.pages.length - 1, side < 0 && inside ? i : i + side))]));
+  }
+  for (let n = tabbed || v.contains(at) ? at : null; n && n !== document.body; n = n.parentElement) if (n.scrollHeight > n.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(n).overflowY)) return;
+  v.focus({ preventScroll: true }); // 接下来由浏览器自己滚
+}
+
 function onKey(ev) {
+  if (ev.key === "Tab") tabbed = true;
   if (ev.isComposing || document.querySelector("dialog[open]")) return;
   const has = !!ui.state?.project, mod = ev.ctrlKey || ev.metaKey;
   if (mod && !ev.altKey && !ev.shiftKey && has) {
     if (ev.key === "s") { ev.preventDefault(); if ($("editor").hidden) build(); return; }
     if (ev.key === "f" && ui.loaded) { ev.preventDefault(); openFind(); return; }
+    if (ev.key === "z" && !$("toast").hidden && !$("toast-undo").hidden && !ev.target.closest("input, textarea")) { ev.preventDefault(); $("toast-undo").click(); return; }
+  }
+  if (ui.loaded && (ev.key === "F3" || (mod && !ev.altKey && ev.key.toLowerCase() === "g"))) {
+    ev.preventDefault();
+    if (!$("find-text").value) openFind();
+    else if (!$("find-bar").hidden) stepFind(ev.shiftKey ? -1 : 1);
+    else { $("find-bar").hidden = false; runSearch().catch(fail); }
+    return;
   }
   if (ev.key === "Escape") {
     if (!$("paper-menu").hidden) { togglePapers(false); $("btn-project").focus(); } else if (!$("ver-menu").hidden) { toggleVersions(false); $("btn-versions").focus(); } else if (!$("more-menu").hidden) { toggleMenu(false); $("btn-more").focus(); } else if (!$("commit-form").hidden) $("commit-form").hidden = true;
@@ -3197,19 +4015,30 @@ function onKey(ev) {
     else if (ui.draft) dismissComposer();
     else if (ui.placing) { ui.placing = null; hideToast(); redraw(); }
     else if (narrow()) { showSide(false); showLeft(false); }
-    else if ((sideHidden() || ui.at === "note") && ui.active) { ui.active = null; redraw(); }
+    else if ((sideHidden() || ui.at === "note") && ui.active) { const had = ui.active; letGo(); redraw([had]); }
     return;
   }
   if (mod || ev.altKey || ev.target.closest("input, textarea, select")) return;
   if (ev.key === "?") return $("keys-dialog").showModal();
   if (!has) return;
-  const h = hunks().find((x) => x.id === ui.active);
+  if (PAGING.has(ev.key)) return pageKey(ev);
+  const h = hunks().find((x) => x.id === ui.active), c = comments().find((x) => x.id === ui.active);
   const run = {
-    j: () => stepChange(1), k: () => stepChange(-1), a: () => h && keep(h), c: () => h && startComment(h), r: () => h && !ev.repeat && !aiRunning() && !ui.building && revert([h.id]),
-    g: openGeneral, p: () => togglePapers(), "+": () => zoom(1.15), "=": () => zoom(1.15), "-": () => zoom(1 / 1.15), 0: () => zoom(null),
+    j: () => stepOn(1), k: () => stepOn(-1), c: () => h && startComment(h),
+    a: () => (h ? keep(h) : c && handled(c) && closeComment(c, true).catch(fail)),
+    r: () => (h ? !ev.repeat && !aiRunning() && !ui.building && revert([h.id]) : c && focusReply(c)),
+    e: () => c && !["in_progress", "resolved"].includes(c.status) && startEdit(c),
+    g: openGeneral, p: () => togglePapers(), "+": () => zoom(1), "=": () => zoom(1), "-": () => zoom(-1), 0: () => zoom(0),
     "\\": () => showSide(sideHidden(), true), "[": () => showLeft(leftHidden(), true),
   }[ev.key.toLowerCase()];
   if (run) { ev.preventDefault(); run(); }
+}
+
+/** 回复选中的批注：还没有往来的，从批注本身回起。 */
+function focusReply(c) {
+  if (!c.replies.length || c.status === "resolved") ui.replyTo = { cid: c.id, id: 0 };
+  redraw();
+  focusDraft(`reply:${c.id}`);
 }
 
 // ---------- 启动 ----------
@@ -3221,12 +4050,27 @@ on("tab-translation", "click", () => setTab("translation"));
 on("viewer", "pointerdown", onPointerDown);
 on("viewer", "mousedown", onMouseDown);
 on("pages", "dblclick", (ev) => setTimeout(() => commentDouble(ev), 0));
-on("pages", "pointerleave", () => { showObjectHover(null, null); hideLineAdd(); });
+on("pages", "pointerleave", () => { showObjectHover(null, null); hideLineAdd(); pointAt(null); pointLink(null, null); });
 on("viewer", "scroll", updatePageLabel);
+window.addEventListener("popstate", onTravel);
+on("btn-back", "click", () => history.back());
+on("build-fix", "click", () => fixError().catch(fail));
 window.addEventListener("pointermove", onPointerMove);
 window.addEventListener("pointerup", onPointerUp);
 window.addEventListener("keyup", (ev) => { if (ev.key === "Alt") document.body.classList.remove("alt-drag"); });
 document.addEventListener("keydown", onKey);
+document.addEventListener("pointerdown", () => { tabbed = false; }, true);
+for (const t of ["wheel", "pointerdown"]) $("viewer").addEventListener(t, still, { passive: true, capture: true });
+$("viewer").addEventListener("wheel", unpeek, { passive: true });
+/* 用鼠标点顶栏、窄条上的按钮，焦点不离开原处：批注接着写，空格还是翻页，不会把那个按钮再按一次 */
+for (const n of document.querySelectorAll("#toolbar, #rail, .edge, .tabs")) n.addEventListener("mousedown", (ev) => { if (ev.target.closest("button")) ev.preventDefault(); });
+document.addEventListener("copy", (ev) => { // 选中论文里的字，焦点就到了纸条上：这时按 Ctrl+C，复制的是选中的字
+  const ta = $("composer-body");
+  if (!ui.draft?.text || document.activeElement !== ta || ta.selectionStart !== ta.selectionEnd) return;
+  ev.preventDefault();
+  ev.clipboardData.setData("text/plain", ui.draft.text);
+  toast("已复制选中的文字");
+});
 document.addEventListener("compositionstart", (ev) => { ui.composing = !!ev.target.dataset?.draft; });
 document.addEventListener("compositionend", () => {
   ui.composing = false;
@@ -3264,11 +4108,11 @@ on("btn-extra-add", "click", addExtra);
 on("extra-add", "keydown", (ev) => { if (ev.key === "Enter") addExtra(); });
 on("btn-trust", "click", trustRc);
 on("auto-build", "change", () => store.set("autoBuild", $("auto-build").checked));
-on("zoom-label", "click", () => zoom(null));
-on("zoom-in", "click", () => zoom(1.15));
-on("zoom-out", "click", () => zoom(1 / 1.15));
+on("zoom-label", "click", () => zoom(0));
+on("zoom-in", "click", () => zoom(1));
+on("zoom-out", "click", () => zoom(-1));
 on("btn-side", "click", () => showSide(sideHidden(), true));
-for (const t of ["comments", "changes", "translation"]) on(`rail-${t}`, "click", () => { setTab(t); showSide(true, true); $(`tab-${t}`).focus({ focusVisible: false }); });
+for (const t of ["comments", "changes", "translation"]) on(`rail-${t}`, "click", (ev) => { setTab(t); showSide(true, true); if (!ev.detail) $(`tab-${t}`).focus({ focusVisible: false }); });
 on("rail-ai", "click", () => showSide(true, true));
 on("page-input", "focus", () => $("page-input").select());
 on("page-input", "change", () => {
@@ -3282,7 +4126,7 @@ on("edge-left", "click", () => showLeft(leftHidden(), true));
 on("edge-side", "click", () => showSide(sideHidden(), true));
 new MutationObserver(edges).observe(document.body, { attributes: true, attributeFilter: ["class"] });
 edges();
-on("left-close", "click", () => { showLeft(false, true); $("btn-left").focus({ focusVisible: false }); });
+on("left-close", "click", (ev) => { showLeft(false, true); if (!ev.detail) $("btn-left").focus({ focusVisible: false }); });
 splitter("split-left", "left", 1, () => showLeft(false, true));
 splitter("split-side", "side", -1, () => showSide(false, true));
 on("out-list", "keydown", (ev) => {
@@ -3296,15 +4140,15 @@ on("m-ai", "click", () => { toggleMenu(false); openAiSetup().catch(fail); });
 on("ai-hint-open", "click", () => openAiSetup().catch(fail));
 on("ai-stop", "click", () => post("/api/ai/cancel", {}).catch(fail));
 on("ai-close", "click", () => { store.set("aiHidden", ui.state.ai?.finished); $("ai-bar").hidden = $("rail-ai").hidden = true; });
-on("chg-prev", "click", () => stepChange(-1));
-on("chg-next", "click", () => stepChange(1));
+on("chg-prev", "click", () => stepOn(-1));
+on("chg-next", "click", () => stepOn(1));
 on("btn-keep-all", "click", keepAll);
 on("btn-revert-all", "click", revertAll);
 on("filter-section", "change", () => { const v = $("filter-section").value; $("filter-section").blur(); setFilter({ section: v === "*" ? null : v }); });
 on("hide-kept", "change", () => { store.set("hideKept", $("hide-kept").checked); renderLists(); });
 on("toast-undo", "click", () => (undoing.run ? undoing.run() : changeSource("/api/undo", {}, "已撤销").catch(fail)));
 on("composer", "submit", saveComposer);
-on("composer-cancel", "click", dismissComposer);
+on("composer-cancel", "click", () => dismissComposer());
 on("composer-edit", "click", openEditor);
 submitKeys($("composer-body"), saveComposer, dismissComposer);
 on("editor", "submit", saveEditor);
@@ -3314,14 +4158,7 @@ on("btn-general", "click", openGeneral);
 on("general-cancel", "click", () => { $("general-form").hidden = true; });
 on("general-form", "submit", saveGeneral);
 submitKeys($("general-body"), saveGeneral, () => { $("general-form").hidden = true; });
-on("btn-close-all", "click", async () => {
-  const n = $("btn-close-all").dataset.handled;
-  if (n) {
-    if (await ask(`确认 AI 已改的 ${n} 条批注？`, "确认后关闭这些批注，其他批注不变。勾选“显示已关闭”可以找回。", "确认")) post("/api/comments/resolve-all", { handled: true }).catch(fail);
-    return;
-  }
-  if (await ask(`关闭 ${openComments().length} 条批注？`, "关闭后 AI 不再处理。勾选“显示已关闭”可以找回。", "全部关闭")) post("/api/comments/resolve-all", {}).catch(fail);
-});
+on("btn-close-all", "click", () => closeAll().catch(fail));
 on("btn-more", "click", () => toggleMenu());
 on("m-settings", "click", () => { toggleMenu(false); openSettings().catch(fail); });
 on("m-review", "click", () => { toggleMenu(false); openReviewDialog(); });
@@ -3338,8 +4175,8 @@ on("btn-tr", "click", () => {
   if (on && !ui.margins) { setTab("translation"); showSide(true); return toast("窗口太窄，页边放不下译文，请在右侧看。"); }
   const ready = fulltext.toggleNotes(on);
   renderShow();
-  if (!on) renderOverlays(); // 立刻收起，不等重新排布
-  relayout();
+  refit();
+  renderOverlays();
   ready.catch(fail);
 });
 on("btn-marks", "click", () => { store.set("marks", !showMarks()); hideChangePop(); syncView().catch(fail); });
@@ -3386,18 +4223,22 @@ window.addEventListener("resize", () => {
     }
     for (const k of ["left", "side"]) setWidth(k, sideWidth(k)); // 窗口变窄时栏也收窄，变宽后恢复
     if (crowded()) document.body.classList.add("left-hidden");
-    relayout();
   }, 150);
 });
-let wheel = 1, wheelTimer = null;
 $("viewer").addEventListener("wheel", (ev) => { // Ctrl+滚轮（或触控板捏合）只缩放论文，不缩放整个界面
   if (!ev.ctrlKey) return;
   ev.preventDefault();
-  wheel *= Math.exp(-ev.deltaY / 500);
-  const dy = ev.clientY - $("viewer").getBoundingClientRect().top;
-  clearTimeout(wheelTimer);
-  wheelTimer = setTimeout(() => { const f = wheel; wheel = 1; zoom(f, dy); }, 60);
+  ui.fit = false;
+  const d = ev.deltaMode ? ev.deltaY * 33 : ev.deltaY; // 滚轮一格约 100，触控板捏合每次只有几个
+  zoomTo((glass.frame ? glass.to : ui.scale) * Math.exp(-d / (Math.abs(d) < 40 ? 110 : 640)), ev.clientX, ev.clientY);
 }, { passive: false });
+let viewWidth = 0;
+new ResizeObserver(() => { // 开关、拖动侧栏和改变窗口大小：论文当场跟着变
+  const w = $("viewer").clientWidth;
+  if (w && w !== viewWidth) { viewWidth = w; refit(); }
+}).observe($("viewer"));
+{ const seen = new ResizeObserver(align); for (const e of document.querySelectorAll("#toolbar > .grow")) seen.observe(e); } // 顶栏的字变长变短（例如编译时写着“12 秒”），页码仍对着论文中线
+for (const id of ["composer", "chg-pop"]) new ResizeObserver(() => { if (ui.slip?.pop.id === id && $(id).offsetHeight !== ui.slip.h) replaceSlip(); }).observe($(id)); // 越写越长时，别的便签接着让
 
 const zipIn = (ev) => [...(ev.dataTransfer?.items || [])].some((x) => x.kind === "file");
 window.addEventListener("dragover", (ev) => { if (zipIn(ev) && !document.querySelector("dialog[open]")) { ev.preventDefault(); $("drop-hint").hidden = false; } });
@@ -3412,17 +4253,26 @@ window.addEventListener("drop", async (ev) => {
   await openProjectDialog("zip-section").catch(projectError);
 });
 window.addEventListener("beforeunload", (ev) => { if (unsaved()) ev.preventDefault(); });
-document.addEventListener("visibilitychange", () => { if (!document.hidden && ui.state) setTitle(); });
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden || !ui.state) return;
+  setTitle();
+  beat(); // 切回来时马上看有没有新的：在后台时，浏览器会把定时查询放慢到一分钟一次
+});
 
 function connection(e) {
-  ui.misses = e && ["offline", "expired"].includes(e.code) ? ui.misses + 1 : 0;
+  ui.misses = e && ["offline", "expired", "project_not_found"].includes(e.code) ? ui.misses + 1 : 0;
+  if (e?.code === "expired" && !unsaved() && Date.now() - (Number(sessionStorage.getItem("prooftex.reload")) || 0) > 30000) { // 更新后重新启动了：没有写到一半的内容，直接换上新的
+    sessionStorage.setItem("prooftex.reload", Date.now());
+    return location.reload();
+  }
   $("offline").hidden = ui.misses < 2;
   if (!ui.misses) return;
   $("btn-reload").hidden = e.code !== "expired";
-  $("offline-text").textContent = e.code === "expired" ? "ProofTeX 已更新，刷新页面后继续。没写完的内容请先复制出来。" : "连接不上本机的 ProofTeX 服务。重新运行 start.cmd 后会自动恢复。";
+  $("offline-text").textContent = e.code === "expired" ? "ProofTeX 已更新，刷新页面后继续。没写完的内容请先复制出来。"
+    : e.code === "project_not_found" ? "找不到稿件文件夹了。改了名或挪了位置的话，点左上角的稿件名打开新的文件夹，批注会接过来。" : "连接不上本机的 ProofTeX 服务。重新启动它，这里会自动接上。";
 }
 
-fulltext.init({ ui, pageLines, sentenceRects, goTo, currentPage, redraw: renderOverlays, relayout, setup: openTranslateSettings,
+fulltext.init({ ui, pageLines, sentenceRects, goTo, currentPage, redraw: renderOverlays, relayout: () => { refit(); renderOverlays(); }, setup: openTranslateSettings,
   openPdf: async (build) => pdfTask(await api(`/api/pdf/${build}`)),
   open: () => { setTab("translation"); showSide(true); },
   settings: async () => (trSet ||= (await api("/api/translate/settings")).settings) });
@@ -3430,7 +4280,14 @@ applyTheme();
 setTab("comments");
 setInterval(tick, 500);
 api("/api/projects").then(({ version }) => { $("about").textContent = `ProofTeX ${version}`; }).catch(() => {});
+showStale();
 refresh(true).catch((e) => showEmpty("没能打开稿件", e.message, ["重试", () => location.reload()]));
-(function poll() { // 后台有变化（AI 进度、别处的修改）时自动更新
-  setTimeout(() => refresh().then(() => connection(null), connection).finally(poll), aiRunning() ? 1200 : 4000);
-})();
+/** 后台有变化（AI 进度、别处的修改）时自动更新；连接断了就每秒试一次。 */
+function beat() {
+  clearTimeout(beat.next);
+  return refresh().then(() => connection(null), connection).finally(() => {
+    clearTimeout(beat.next);
+    beat.next = setTimeout(beat, ui.misses ? 1000 : aiRunning() ? 1200 : 4000);
+  });
+}
+beat.next = setTimeout(beat, 4000);

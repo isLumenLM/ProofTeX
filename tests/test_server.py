@@ -103,6 +103,15 @@ class ServerTest(unittest.TestCase):
         self.assertRegex(ui_stamp(), r"^[0-9a-f]{16}$")
         self.assertEqual(ui_stamp(), ui_stamp())
 
+    def test_page_knows_the_program_was_updated_but_not_restarted(self):
+        from unittest import mock
+        from prooftex import server
+        def page():
+            return self.req("GET", "/", token=False)[1].decode()
+        self.assertIn('name="prooftex-stale" content=""', page())
+        with mock.patch.object(server, "RUNNING", "更新前"):
+            self.assertIn('name="prooftex-stale" content="1"', page())
+
     def test_api_requires_token(self):
         r, _ = self.req("GET", "/api/state", token=False)
         self.assertEqual(r.status, 401)
@@ -143,6 +152,25 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(json.loads(body)["comments"][0]["status"], "resolved")
         r, body = self.req("POST", "/api/comments/C999/resolve", {})
         self.assertEqual(r.status, 404)
+
+    def test_close_several_and_undo(self):
+        for text in ("甲", "乙"):
+            self.req("POST", "/api/comments", {"general": True, "body": text})
+        ids = [c["id"] for c in json.loads(self.req("GET", "/api/state")[1])["comments"]][-2:]
+        r, body = self.req("POST", "/api/comments/resolve", {"ids": ids})
+        self.assertEqual([c["status"] for c in json.loads(body)["comments"] if c["id"] in ids], ["resolved"] * 2)
+        r, body = self.req("POST", "/api/comments/undo", {"ids": ids[:1]})
+        self.assertEqual([c["status"] for c in json.loads(body)["comments"] if c["id"] in ids], ["pending", "resolved"])
+        self.req("POST", f"/api/comments/{ids[0]}/delete", {})
+        r, body = self.req("POST", "/api/comments/undo", {"ids": ids[:1]})
+        self.assertIn(ids[0], [c["id"] for c in json.loads(body)["comments"]])
+        self.assertEqual(self.req("POST", "/api/comments/undo", {"ids": ["C999"]})[0].status, 404)
+
+    def test_fonts_are_cached(self):
+        r, body = self.req("GET", "/static/vendor/fonts/cm.woff2", token=False)
+        self.assertEqual((r.status, r.getheader("Content-Type"), r.getheader("Cache-Control")), (200, "font/woff2", "max-age=3600"))
+        self.assertTrue(body.startswith(b"wOF2"))
+        self.assertEqual(self.req("GET", "/static/app.js", token=False)[0].getheader("Cache-Control"), "no-store")  # 界面脚本每次都读最新的
 
     def test_browse_folders(self):
         from urllib.parse import quote
