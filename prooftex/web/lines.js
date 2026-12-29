@@ -1,4 +1,5 @@
 // 纯函数：把 PDF 文本层的碎片排成行，再从某一行出发取完整的句子。不依赖 DOM，可在 Node 中测试。
+import { allMatches, squash } from "./text.js";
 
 const mid = (r) => (r.y0 + r.y1) / 2;
 const overlap = (a, b) => Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0);
@@ -145,6 +146,8 @@ export function groupLines(items, pageWidth) {
     const n = new Map(); // 行高以占字数最多的字号为准，不受行首的公式、代码影响
     for (const r of l.items) n.set(r.h, (n.get(r.h) || 0) + r.text.length);
     l.h = [...n].sort((a, b) => b[1] - a[1])[0][0];
+    const by = new Map(l.items.map((r) => [r.i, r.h < l.h * 0.82 && Math.abs(mid(r) - mid(l)) > l.h * 0.12 ? Math.sign(mid(l) - mid(r)) : 0]));
+    if ([...by.values()].some(Boolean)) l.lift = l.map.map((m) => (m ? by.get(m[0]) : 0)); // 每个字是上标（1）、下标（-1）还是都不是
     delete l.items;
   }
   // 阅读次序：通栏的行把页面分段，每一段内先左栏后右栏
@@ -451,4 +454,23 @@ export function sentenceAt(lines, i, skip = () => false, links = linkLines(lines
   const start = Math.max(0, ...ends.filter((e) => e <= a)), end = ends.find((e) => e >= z) ?? text.length;
   const spans = spansOf(lines, links, text, src, start, end);
   return { text: text.slice(start, end).replace(/\s+/g, " ").trim(), spans };
+}
+
+/** 论文里选的一段字，上下标做上记号（见 diff.js 的 scripts）：从 PDF 取出来的字不分高低，10⁻³ 会变成 10−3。
+ *  lines 为所在页的各行。对不上，或者几处一样的字高低不同时，照原样。 */
+export function raised(text, lines) {
+  if (!lines.some((l) => l.lift)) return text;
+  const have = squash(lines.map((l) => l.text), true);
+  return text.split(FORMULA).map((part) => {
+    const want = squash([part], true), at = allMatches(have.text, want.text);
+    const all = at.map((k) => have.map.slice(k, k + want.map.length).map(([line, i]) => lines[line].lift?.[i] || 0));
+    if (!all.length || !all[0].some(Boolean) || all.some((x) => x.some((v, k) => v !== all[0][k]))) return part;
+    const lift = new Map(want.map.map(([, i], k) => [i, all[0][k]]));
+    let out = "";
+    for (let i = 0; i < part.length; i++) {
+      const up = lift.get(i) || 0;
+      out = up ? `${out.trimEnd()}${up > 0 ? "\ue010" : "\ue011"}${part[i]}` : out + part[i]; // 上下标前面的空格是补出来的
+    }
+    return out;
+  }).join(FORMULA);
 }

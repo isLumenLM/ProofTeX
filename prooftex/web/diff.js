@@ -118,9 +118,12 @@ export function scripts(s) {
 }
 const around = (x) => (/^[\w.∑∏√θλ-ωΑ-Ω]*$/.test(x.trim()) ? x.trim() : `(${x.trim()})`);
 
+/** 公式里的减号不是连字符。 */
+export const minus = (s) => s.replace(/-/g, "−");
+
 /** 公式里的命令换成符号，上下标做上记号（见 scripts）。 */
 export function plainMath(s) {
-  let t = s.replace(/\\(?:left|right|[bB]igg?[lr]?|displaystyle|limits|nolimits)(?![A-Za-z])\s?/g, "").replace(SIGN, (_, x) => SIGNS[x]).replace(/\\\|/g, "‖").replace(/\\[!;:]/g, "").replace(/\{,\}/g, ",");
+  let t = s.replace(/(?<!\\)\$(?:[^$\\]|\\[^])+\$/g, minus).replace(/\\(?:left|right|[bB]igg?[lr]?|displaystyle|limits|nolimits)(?![A-Za-z])\s?/g, "").replace(SIGN, (_, x) => SIGNS[x]).replace(/\\\|/g, "‖").replace(/\\[!;:]/g, "").replace(/\{,\}/g, ",");
   t = swap(t, /\\mathbb(?![A-Za-z])/, 1, (_, x) => BOARD[x.trim()] || x);
   t = swap(t, /\\(?:math(?:cal|bf|rm|it|sf|tt|scr|frak)|boldsymbol|bm|operatorname\*?|mbox|text)(?![A-Za-z])/, 1, (_, x) => x);
   t = swap(t, /\\(hat|widehat|bar|overline|tilde|widetilde|vec|dot)(?![A-Za-z])/, 1, (m, x) => ([...x].length === 1 ? (x + MARK[m[1]]).normalize("NFC") : x));
@@ -143,6 +146,23 @@ function forReading(s, refs, labels, heads) {
 
 /** 单独一段源码，换成给人读的样子；本来就是排出来的文字时照原样。 */
 export const legible = (s) => (/\\[A-Za-z%&_#$({[]|\$[^$]+\$|\\\\/.test(s) ? forReading(s, true, true, true).trim() : s);
+
+const FLOATS = [[/figure/i, "图"], [/tab(?:le|ular)/i, "表"], [/algorithm/i, "算法"]], SHOWN = /^(?:equation|align|gather|multline|eqnarray|flalign|alignat|displaymath|dmath|math)$/;
+/** 批注针对的是整个公式、图或表时，拿什么指明是哪一个：公式写出来，图表写标题。source 是它的源码；说不清时为空。 */
+export function gist(source) {
+  const m = /^\s*(?:\\begin\s*\{([^}*]*)\*?\}|\\\[|\$\$)/.exec(source || "");
+  if (!m) return "";
+  const env = m[1] || "", kind = FLOATS.find(([rx]) => rx.test(env))?.[1];
+  if (kind) {
+    const at = /\\caption\*?(?:\[[^\]]*\])?(?=\s*\{)/.exec(source), file = /\\includegraphics\*?(?:\[[^\]]*\])?\{([^{}]*)\}/.exec(source)?.[1].split("/").pop();
+    const said = at ? forReading(argument(source, at.index + at[0].length)[0], true, true, true).replace(/\s+/g, " ").trim() : file || "";
+    return said ? `${kind}：${said}` : "";
+  }
+  if (env && !SHOWN.test(env)) return "";
+  const body = source.slice(m[0].length).replace(/\\end\s*\{[^}]*\}\s*$|(?:\\\]|\$\$)\s*$/, "").replace(/\\(?:nonumber|notag)(?![A-Za-z])|(?<!\\)%.*/g, "");
+  const said = forReading(body, true, true, true).replaceAll(CELL, " ").replace(/[ \t\r\n]+/g, " ").trim();
+  return /\\[A-Za-z]/.test(said) ? "" : minus(said); // 还有排不了的命令：不写，免得露出源码
+}
 
 /** 没有配对的右括号在哪里；没有时为 -1。 */
 function loose(s) {

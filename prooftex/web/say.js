@@ -1,5 +1,5 @@
 // 纯函数：批注和回复里的话怎么分段、哪些是公式和代码。AI 常按 Markdown 写，这里认其中常用的几种。不依赖 DOM，可在 Node 中测试。
-import { plainMath, scripts } from "./diff.js";
+import { minus, plainMath, scripts } from "./diff.js";
 
 const FENCE = /^\s*(`{3,}|~{3,})\s*[\w-]*\s*$/, HEAD = /^\s{0,3}#{1,6}\s+(.*?)\s*#*$/, ITEM = /^(\s*)(?:([-*+•])\s+|(\d{1,2}[.)]\s+|\d{1,2}、\s*|[（(]\d{1,2}[）)]\s*))(?=\S)/;
 const RULE = /^\s*([-*_])(?:\s*\1){2,}\s*$/, SPLIT = /^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$/, QUOTE = /^\s{0,3}>\s?/;
@@ -14,7 +14,7 @@ const INLINE = new RegExp([
 /** 公式排得出来就排；还剩下排不了的命令（矩阵、多行对齐等）时照原样。 */
 function formula(tex) {
   const text = plainMath(tex.trim());
-  return /\\[A-Za-z]|[{}]\s*[_^]/.test(text) ? { t: "code", text: tex.trim() } : { t: "math", text };
+  return /\\[A-Za-z]|[{}]\s*[_^]/.test(text) ? { t: "code", text: tex.trim() } : { t: "math", text: minus(text) };
 }
 
 /** 一行里的各段：[{ t: "" | "code" | "math" | "b" | "em", text }]；加粗里还有公式的，写成 { t: "b", spans }。 */

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { closest, findSentence, groupLines, linkLines, nearestBox, paragraphs, sentenceAt, sentences, sentenceEnds, twoColumns } from "../../prooftex/web/lines.js";
+import { closest, findSentence, groupLines, linkLines, nearestBox, paragraphs, sentenceAt, sentences, sentenceEnds, twoColumns, raised } from "../../prooftex/web/lines.js";
 
 const row = (text, y, x0 = 72, x1 = 300, h = 10) => ({ x0, y0: y, x1, y1: y + h, text });
 const cut = (t) => { let a = 0; return sentenceEnds(t).map((e) => { const s = t.slice(a, e).trim(); a = e; return s; }); };
@@ -186,4 +186,15 @@ test("行首的加粗符号和行尾先成行、中间后补：仍是一行；�
 test("上一段说完、下面空开一些的同字号小标题，不并进上一段", () => {
   const lines = groupLines([row("The first paragraph fills the whole measure of this column and", 100), row("then goes on to fill the second line of the same column too and", 112), row("ends early here.", 124, 72, 140), row("A. Details of the method", 140, 72, 170), row("Another paragraph fills the whole measure of this column again", 154), row("and it needs a second line as well to show the usual line gap", 166)], 372);
   assert.equal(linkLines(lines)[2].to, -1);
+});
+
+test("引文里的上下标：按字号和高低还原，对不上或有歧义时照原样", () => {
+  const small = (text, y, x0, x1) => ({ x0, y0: y, x1, y1: y + 7, text });
+  const lines = groupLines([row("a rate of 10", 100, 72, 130), small("−3", 97.5, 130, 140), row("and gap μ", 100, 146, 190), small("2", 97.5, 190, 194), small("1", 104.5, 190, 194), row("is large here.", 100, 200, 270), row("Another line with x2 in it.", 112, 72, 270)], 372);
+  const seen = (s) => s.replace(/\ue010/g, "^").replace(/\ue011/g, "_");
+  assert.equal(seen(raised("rate of 10 −3 and gap μ21 is", lines)), "rate of 10^−^3 and gap μ^2_1 is");
+  assert.equal(raised("not on this page", lines), "not on this page");
+  assert.equal(raised("2", lines), "2"); // 一处是上标，一处不是
+  assert.equal(raised("Another line", lines), "Another line");
+  assert.equal(seen(raised("rate of 10−3 〔公式〕", lines)), "rate of 10^−^3 〔公式〕");
 });

@@ -412,6 +412,9 @@ async function part1() {
   check(frame.top >= frame.above - 2 && frame.bottom - frame.top > 30, "公式批注的外框不压上一行正文", frame);
   const c2 = cli("comments", "get", "C002");
   check(c2.anchor?.line_start === 5 && c2.anchor?.line_end === 8, "批注整个公式（equation 环境 5–8 行）", [c2.anchor?.line_start, c2.anchor?.line_end]);
+  const which = `document.querySelector('#comment-list [data-id="C002"] blockquote')`;
+  await cdp.waitFor(`${which}?.querySelector(".both")`, 5000, "列表里的公式").catch(() => {});
+  check(await cdp.eval(`${which}?.textContent`) === "L(θ) = −1/N\u2009∑Ni=1 log pθ(yi | xi).", "批注整个公式时，列表里写出是哪个公式", await cdp.eval(`${which}?.textContent`));
 
   await cdp.drag([eqObj[0] - 70, eqObj[1]], [eqObj[0], eqObj[1]]);
   await cdp.waitFor(`!document.getElementById("composer").hidden`, 5000, "公式里拖动后批注框出现");

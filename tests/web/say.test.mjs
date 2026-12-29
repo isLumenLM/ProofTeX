@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { legible, scripts } from "../../prooftex/web/diff.js";
+import { gist, legible, scripts } from "../../prooftex/web/diff.js";
 import { blocks, inline, oneLine } from "../../prooftex/web/say.js";
 
 const seen = (s) => scripts(s).map((x) => (x.at ? `${x.at === "sup" ? "^" : "_"}{${x.text}}` : x.text)).join("");
@@ -33,6 +33,15 @@ test("列表、小标题、代码块、表格和单独成行的公式", () => {
 
 test("连成一行时没有记号", () => {
   assert.equal(oneLine("好的：\n\n- 用 **第二种**\n- 写成 $x_{12}^2$\n\n1. 完"), "好的： 用 第二种 写成 x_12^2 1. 完");
+});
+
+test("批注整个公式、图、表时写明是哪一个；写不清楚时不写", () => {
+  assert.equal(seen(gist("\\begin{equation}\\label{eq:a}\nL = \\frac{1}{N}\\sum_i x_i \\nonumber\n\\end{equation}")), "L = 1/N\u2009∑_{i} x_{i}");
+  assert.equal(seen(gist("\\begin{align*}\na &= b^2 \\\\\nc &= d\n\\end{align*}")), "a = b^{2} c = d");
+  assert.equal(gist("\\[ x \\]"), "x");
+  assert.equal(gist("\\begin{table}[h]\n\\caption[短]{Accuracy (\\%) on \\emph{toy} data.}\\label{t}\n\\end{table}"), "表：Accuracy (%) on toy data.");
+  assert.equal(gist("\\begin{figure*}\n\\includegraphics[width=1cm]{img/loss_1.pdf}\n\\end{figure*}"), "图：loss_1.pdf");
+  for (const s of ["普通的一段", "", null, "\\begin{table}\\end{table}", "\\begin{equation}\\begin{pmatrix} a \\end{pmatrix}\\end{equation}"]) assert.equal(gist(s), "");
 });
 
 test("引文里的源码换成排出来的样子，论文里选的字照原样", () => {

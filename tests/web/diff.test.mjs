@@ -49,6 +49,7 @@ test("给人读的样子：标题、图注、脚注、列表和公式", () => {
   assert.equal(seen(plainMath("$3 \\times 10^{-4}$")), "3 × 10^{−4}");
   assert.equal(seen(plainMath("L(\\theta) = \\frac{1}{N}\\sum_{i=1}^{N} \\ell(f_\\theta(x_i), y_i) + \\frac{\\lambda}{2} \\|\\theta\\|_2^2")), "L(θ) = 1/N ∑_{i=1}^{N} ℓ(f_{θ}(x_{i}), y_{i}) + λ/2 ‖θ‖_{2}^{2}");
   assert.equal(seen(plainMath("w_{x^{2}} + e^{-x^2} + a_{\\text{new}} + 2^{\\frac{1}{2}}")), "w_{x^2} + e^{−x^2} + a_{new} + 2^{1/2}");
+  assert.equal(plainMath("a well-known $a-b$ and \\$5-6"), "a well-known a−b and \\$5-6");
   assert.equal(plainMath("y \\in \\{0,1\\}"), "y ∈ {0,1}");
   assert.deepEqual(readableDiff(...readablePair("$10^{-3}$ now", "$10^{-4}$ now")).map((x) => x.op + seen(x.text)), ["eq10", "del^{−3}", "ins^{−4}", "eq now"]);
   assert.equal(seen(plainMath("x \\in \\mathbb{R}^d, \\hat{y} = \\sqrt{a+b}")), "x ∈ ℝ^{d}, ŷ = √(a+b)");

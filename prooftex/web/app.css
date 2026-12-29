@@ -297,7 +297,7 @@ body.alt-drag .page { cursor: crosshair; }
 .brk { display: block; height: .5em; }
 /* 批注和回复里的列表、公式、代码和表格 */
 .math { font-family: var(--song); font-size: 1.09em; } .math i { font-style: italic; }
-:is(.diff, .facts, .math, blockquote, .now) :is(sup, sub) { font-size: .72em; line-height: 0; }
+:is(.diff, .facts, .math, blockquote, .now, #composer-quote) :is(sup, sub) { font-size: .72em; line-height: 0; }
 .both { display: inline-flex; flex-direction: column; margin-left: .06em; font-size: .7em; line-height: 1.04; vertical-align: .56em; }
 .say-li { display: block; --in: 1.45em; position: relative; padding-left: calc(var(--in) * (var(--deep, 0) + 1)); } .say-li.dot { --in: 1.05em; }
 .say-li + .say-li { margin-top: 2px; }

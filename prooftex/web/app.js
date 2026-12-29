@@ -5,8 +5,8 @@
 // 批注和论文内容一律作为数据处理：只用 textContent 写入页面，不拼接 HTML。
 import * as pdfjsLib from "/static/vendor/pdfjs/pdf.min.mjs";
 import { clientRectToPdf, dragRect, mergeLineRects, pdfRectToCss, splitBlocks, stackNotes } from "/static/geometry.js";
-import { CELL, changedIds, legible, plainMath, plainTex, readableDiff, readablePair, scripts, share, wordDiff } from "/static/diff.js";
-import { FORMULA, findSentence, groupLines, linkLines, nearestBox, paragraphAt, sentenceAt, twoColumns } from "/static/lines.js";
+import { CELL, changedIds, gist, legible, plainMath, plainTex, readableDiff, readablePair, scripts, share, wordDiff } from "/static/diff.js";
+import { FORMULA, findSentence, groupLines, linkLines, nearestBox, paragraphAt, raised, sentenceAt, twoColumns } from "/static/lines.js";
 import { changesFor, handledIds } from "/static/link.js";
 import { destPoint, excerpt, linkAreas } from "/static/links.js";
 import { mentions, rank, rankBelow, startOn } from "/static/place.js";
@@ -1193,6 +1193,15 @@ async function follow(link) {
 // ---------- 批注和回复里提到的“图 2”“第 3 节”：也能指着看、点过去 ----------
 /** 引文：和 rich 一样，上下标叠着放。改动的对比不能叠：上下标可能一个改了一个没改。 */
 const printedLike = (text) => text.split(CELL).flatMap((t, i) => [...(i ? [el("i", { class: "cell" })] : []), ...stacked(scripts(t), (x) => [x.at ? el(x.at, { text: x.text }) : x.text])]);
+
+/** 从第 num 页选的一段字，写进 box。那一页的文字还没读过时先照原样写，读到了再把上下标排好。 */
+function quoteInto(box, text, num) {
+  const p = ui.pages.find((x) => x.num === num), draw = (lines) => box.replaceChildren(...printedLike(tidy(lines ? raised(text, lines) : text)));
+  const lines = p && (p.side || (p.textReady ? linesOf(p) : null));
+  draw(lines);
+  if (p && !lines) sideLines(p).then(() => draw(p.side)).catch(() => {});
+  return box;
+}
 
 /** 一段话：分段、列表、公式和代码都排出来。 */
 const talk = (text) => blocks(text).map((b) => {
@@ -2544,7 +2553,7 @@ function renderCommentList() {
 /** 批注卡片里会变的都写进 sig：少写一样，那一样变了卡片不会跟着变。 */
 const commentCard = (c) => {
   const active = ui.active === c.id;
-  return { make: () => renderComment(c), sig: [c.id, uid(c), startOf(c)?.page, ui.reviewOnly, active, active && inNote(), ui.editing === c.id, ui.responding === c.id, ui.placing === c.id, ui.replyTo?.cid === c.id && ui.replyTo.id].join() };
+  return { make: () => renderComment(c), sig: [c.id, uid(c), startOf(c)?.page, !!ui.pages.length, ui.reviewOnly, active, active && inNote(), ui.editing === c.id, ui.responding === c.id, ui.placing === c.id, ui.replyTo?.cid === c.id && ui.replyTo.id].join() };
 };
 
 function renderComment(c) {
@@ -2553,9 +2562,9 @@ function renderComment(c) {
     el("div", { class: "head" }, badge(c), el("span", { class: "grow" }),
       el("span", { class: "where", title: a.file ? place(a.file, a.line_start) : "", text: a.page ? `第 ${startOf(c)?.page || a.page} 页` : a.file ? place(a.file, a.line_start) : c.change ? place(c.change.file) : "整篇稿件" })));
   if (c.review) li.append(el("div", { class: "rv-from", text: reviewLabel(ui.reviewOnly ? { ...c.review, reviewer: "" } : c.review) }));
-  const quote = a.selected_text || (a.kind === "region" ? "" : a.source_text) || "";
+  const quote = a.selected_text || (a.kind === "region" ? gist(a.source_text) : a.source_text) || "";
   if (c.change) li.append(diffNode(c.change));
-  else if (quote) li.append(el("blockquote", {}, el("span", {}, ...printedLike(tidy(legible(quote))))));
+  else if (quote) li.append(el("blockquote", {}, quote === a.selected_text && legible(quote) === quote ? quoteInto(el("span"), quote, startOf(c)?.page || a.page) : el("span", {}, ...printedLike(tidy(legible(quote))))));
   if (a.file && a.locate_status !== "ok" && !closed && !handled(c)) li.append(el("div", { class: "where", text: "这里的原文后来改动过，位置可能不准。" }));
   if (ui.editing === c.id && !(active && inNote())) { li.append(...editForm(c)); return li; }
   li.append(el("div", { class: "body" }, here ? replyButton(c, 0) : null, ...talk(c.body)));
@@ -3351,7 +3360,7 @@ function openComposer(draft) {
   $("composer").hidden = false;
   $("composer-where").textContent = draft.label || "";
   $("composer-where").hidden = !draft.label;
-  $("composer-quote").textContent = tidy(draft.text || "");
+  quoteInto($("composer-quote"), draft.text || "", draft.page);
   $("composer-quote").hidden = !draft.text;
   $("composer-error").textContent = "";
   $("composer-translate").hidden = !draft.text?.trim();
