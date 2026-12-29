@@ -417,8 +417,8 @@ class Handler(BaseHTTPRequestHandler):
             obj = b.get("object")
             loc = ({k: obj[k] for k in ("file", "line_start", "line_end")} if obj else
                    p.locate(int(b["page"]), _rects(b), str(b.get("text") or ""), b.get("build"), b.get("view")))
-            return self._json(HTTPStatus.OK, {"ok": True, "source": edit.read_source(
-                p, str(loc["file"]), int(loc["line_start"]), int(loc["line_end"]))})
+            src = edit.read_source(p, str(loc["file"]), int(loc["line_start"]), int(loc["line_end"]))
+            return self._json(HTTPStatus.OK, {"ok": True, "source": {**src, "said": loc.get("said", "")}})  # said：选中的是其中哪几个字
         if method == "POST" and path == "/api/reviews/split":
             return self._json(HTTPStatus.OK, {"ok": True, "items": reviews.split(str(self._body().get("text") or ""))})
         if method == "POST" and path == "/api/reviews":

@@ -364,13 +364,14 @@ class Project:
         _, file, built, loc = self._locate_pdf(page, rects, selected_text, build_id, view)
         if loc.line_start is None:
             raise ProofTeXError("not_located", "没能确定这段文字在源码中的位置")
+        said = built[loc.char_start:loc.char_end] if selected_text.strip() and loc.status == "ok" and loc.reason != "lines" else ""
         content = self._read(file)[0]
         if content != built:
             line = anc.line_range(built, loc.line_start, loc.line_end)
             loc = anc.migrate(built, content, line.char_start, line.char_end, built[line.char_start:line.char_end])
             if loc.status != "ok":
                 raise ProofTeXError("not_located", "这一处在编译后又改过，请先编译")
-        return {"file": file, "line_start": loc.line_start, "line_end": loc.line_end or loc.line_start}
+        return {"file": file, "line_start": loc.line_start, "line_end": loc.line_end or loc.line_start, "said": said.replace("\r\n", "\n")}
 
     def add_comment_pdf(self, page: int, rects: list[list[float]], body: str, selected_text: str = "",
                         build_id: int | None = None, view: str | None = None, cid: str | None = None) -> dict:

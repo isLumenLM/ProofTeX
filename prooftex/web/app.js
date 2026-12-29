@@ -14,6 +14,7 @@ import { isOwn, mentionsOn, spoken, targets, whereTo } from "/static/refs.js";
 import { blocks, oneLine } from "/static/say.js";
 import * as find from "/static/find.js";
 import * as fulltext from "/static/fulltext.js";
+import { inked } from "/static/tex.js";
 import { plainly } from "/static/texerrors.js";
 import { allMatches, byEnds, restOnPage, squash, tidy, withGaps } from "/static/text.js";
 import { $, TOKEN, api, ask, calm, el, expose, fail, fill, fmtSeconds, fmtTime, hideToast, icon, px, request, seal, setPaper, showStale, slide, store, toast, uid, undoLast, undoing, vanish } from "/static/util.js";
@@ -2312,21 +2313,51 @@ async function openEditor() {
     cancelComposer();
     showEditor(source);
     placePop($("editor"), info, d.rects, 640);
+    const at = source.said ? source.text.indexOf(source.said) : -1;
+    if (at >= 0 && source.said.length < source.text.length) pointInEditor(at, at + source.said.length);
     revealPop($("editor"));
   } catch (e) { $("composer-error").textContent = e.message; }
 }
 
 function showEditor(source, note = "") {
-  const ta = $("editor-text"), n = source.text.split("\n").length;
+  const ta = $("editor-text");
   ui.edit = source;
   $("editor-where").textContent = place(source.file, source.line_start, source.line_end);
   $("editor-where").title = source.file;
   $("editor-note").textContent = note;
   ta.value = source.text;
-  ta.rows = Math.min(18, Math.max(5, Math.ceil(source.text.length / 60) + n));
-  $("editor-error").textContent = "";
   $("editor").hidden = false;
+  $("editor-code").scrollTop = 0;
+  paintEditor();
   ta.focus({ preventScroll: true });
+}
+
+/** 给源码上墨色；花括号没有配对的当场标出来，不用等到编译失败。 */
+function paintEditor() {
+  const parts = inked($("editor-text").value, /\.bib$/i.test(ui.edit.file)), bad = parts.filter((p) => p.kind === "bad").length;
+  $("editor-ink").replaceChildren(...parts.map((p) => (p.kind ? el("i", { class: p.kind, text: p.text }) : p.text)), "\u200b"); // 末尾的空行也要占高度
+  $("editor-error").textContent = bad && !($("editor-note").textContent && $("editor-text").value === ui.edit.text) ? `有 ${bad} 个花括号没有配对` : "";
+}
+
+/** 源码框里第 from 到 to 个字符，滚到看得见的地方。 */
+function rangeInEditor(from, to) {
+  const box = $("editor-code"), r = document.createRange(), walk = document.createTreeWalker($("editor-ink"), NodeFilter.SHOW_TEXT);
+  const seek = (k) => { walk.currentNode = walk.root; let at = 0; while (walk.nextNode()) { const n = walk.currentNode.data.length; if (k <= at + n) return [walk.currentNode, k - at]; at += n; } return [$("editor-ink"), 0]; };
+  r.setEnd(...seek(to));
+  r.setStart(...seek(from));
+  const y = r.getBoundingClientRect().top - box.getBoundingClientRect().top;
+  if (y < 0 || y > box.clientHeight - 60) box.scrollTop += y - box.clientHeight / 3;
+  return r;
+}
+function markInEditor(from, to) {
+  $("editor-text").setSelectionRange(from, to);
+  rangeInEditor(from, to);
+}
+/** 指出在论文里选的是哪几个字：光标放在前面，那几个字衬上黄底，动手改了就褪掉。不直接选中，免得一打字整句没了。 */
+function pointInEditor(from, to) {
+  $("editor-text").setSelectionRange(from, from);
+  const r = rangeInEditor(from, to);
+  if (window.Highlight) CSS.highlights.set("editor-said", new Highlight(r));
 }
 
 /** 编译失败：把出错的那几行打开，在这里改；TeX 停下的那个词先选中。 */
@@ -2340,8 +2371,14 @@ async function fixError() {
   const w = Math.min(640, v.clientWidth - 24);
   Object.assign(pop.style, { width: `${w}px`, left: `${v.scrollLeft + (v.clientWidth - w) / 2}px`, top: `${v.scrollTop + 14}px` });
   const lines = source.text.split("\n"), k = e.line - source.line_start, line = lines[k] ?? "", near = (e.near || "").replace(/^\.{3}/, "");
+  const parts = inked(source.text, true), bad = /\.bib$/i.test(e.file) ? parts.findIndex((p) => p.kind === "bad") : -1;
+  if (bad >= 0) { // 报的是读不下去的那一行，漏了括号的在前面
+    const head = parts.slice(0, bad).map((p) => p.text).join(""), end = source.text.indexOf("\n", head.length);
+    $("editor-note").textContent = `第 ${source.line_start + head.split("\n").length - 1} 行：大括号没有合上（${e.message.replace(/[.\s]+$/, "")}）`;
+    return markInEditor(head.length, end < 0 ? source.text.length : end);
+  }
   const from = lines.slice(0, k).reduce((n, l) => n + l.length + 1, 0), end = near && line.includes(near) ? line.indexOf(near) + near.length : line.length;
-  $("editor-text").setSelectionRange(from + (near ? Math.max(0, line.lastIndexOf("\\", end - 1), line.lastIndexOf(" ", end - 1) + 1) : 0), from + end);
+  markInEditor(from + (near ? Math.max(0, line.lastIndexOf("\\", end - 1), line.lastIndexOf(" ", end - 1) + 1) : 0), from + end);
 }
 
 function closeEditor() {
@@ -2349,9 +2386,21 @@ function closeEditor() {
   catchUp();
 }
 
-async function cancelEditor() {
-  if ($("editor-text").value !== ui.edit.text && !(await ask("放弃对源码的修改？", "", "放弃", true))) return;
+/** 取消或按 Esc。改过的可以撤销，不用先问，和写批注时一样。 */
+function cancelEditor() {
+  const src = ui.edit, text = $("editor-text").value, note = $("editor-note").textContent, { left, top, width } = $("editor").style;
+  ui.shelf = text === src.text ? null : () => {
+    if (writing()) return;
+    hideToast();
+    if (ui.draft) closeComposer();
+    showEditor(src, note);
+    Object.assign($("editor").style, { left, top, width });
+    $("editor-text").value = text;
+    paintEditor();
+    revealPop($("editor"));
+  };
   closeEditor();
+  if (ui.shelf) toast("没有保存对源码的修改", { undo: ui.shelf, brief: true });
 }
 
 async function saveEditor(ev) {
@@ -4670,6 +4719,7 @@ on("composer-cancel", "click", () => dismissComposer());
 on("composer-edit", "click", openEditor);
 submitKeys($("composer-body"), saveComposer, dismissComposer);
 on("editor", "submit", saveEditor);
+on("editor-text", "input", paintEditor);
 on("editor-cancel", "click", cancelEditor);
 submitKeys($("editor-text"), saveEditor, cancelEditor);
 on("btn-general", "click", openGeneral);

@@ -770,6 +770,20 @@ async function part1() {
   await cdp.waitFor(`!document.getElementById("editor").hidden`, 5000, "源码编辑框");
   check((await cdp.eval(`document.getElementById("editor-text").value`)).includes("both synthetic datasets"), "从 PDF 选区直接打开对应源码", { ...chosen, drag: [s2.start, s2.end].map((x) => x.map(Math.round)) });
   await cdp.shot("08-editor");
+  {
+    const now = () => cdp.eval(`(() => { const t = document.getElementById("editor-text"), p = document.getElementById("editor-ink"); return { same: p.textContent.replace("\u200b", "") === t.value, high: Math.abs(t.offsetHeight - p.offsetHeight) + Math.max(0, t.scrollHeight - t.offsetHeight), said: [...(CSS.highlights.get("editor-said") || [])].map(String).join(""), bad: p.querySelectorAll(".bad").length, error: document.getElementById("editor-error").textContent }; })()`);
+    const a = await now();
+    check(a.same && a.high < 2 && a.said && !a.bad && !a.error, "源码框：上色的一层和输入的字对齐，衬出刚才选中的字", a);
+    await cdp.send("Input.insertText", { text: "\\emph{没写完 " });
+    const b = await now();
+    check(b.same && b.high < 2 && !b.said && b.bad === 1 && b.error.includes("没有配对"), "少了右花括号，当场标出来", b);
+    await cdp.key("Escape", "Escape");
+    await cdp.waitFor(`document.getElementById("editor").hidden && !document.getElementById("toast").hidden`, 3000, "按 Esc 收起源码框");
+    await cdp.key("z", "KeyZ", 2);
+    await cdp.waitFor(`!document.getElementById("editor").hidden && document.getElementById("editor-text").value.includes("没写完")`, 3000, "Ctrl+Z 找回没保存的源码");
+    check((await now()).same, "Esc 不弹确认框，Ctrl+Z 把没保存的源码找回来");
+    await cdp.eval(`(() => { const t = document.getElementById("editor-text"); t.value = t.value.replace("\\\\emph{没写完 ", ""); t.dispatchEvent(new Event("input")); })()`);
+  }
   await cdp.eval(`(() => { const t = document.getElementById("editor-text"); t.value = t.value.replace("both synthetic datasets", "both datasets"); })()`);
   await cdp.click('#editor button[type="submit"]');
   await cdp.waitFor(`document.body.dataset.build === "5" && document.getElementById("change-summary").textContent.includes("还没有保存")`, 60000, "改源码后重新编译");

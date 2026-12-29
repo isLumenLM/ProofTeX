@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 
 from prooftex import patch, vcs, versions
@@ -201,6 +202,15 @@ def read_near(p, file: str, line: int, most: int = 6) -> dict:
     f = _resolve(p, file)
     lines = patch.lines(_decode(f.read_bytes(), file)) if f.is_file() else []
     n = a = z = min(max(line, 1), max(len(lines), 1))
+    if file.lower().endswith(".bib"):  # 文献库：出错的这一条，连同前一条——少了右花括号时，报的常是下一条的行号
+        heads = [i for i, l in enumerate(lines, 1) if re.match(r"\s*@\s*\w+\s*[{(]", l)]
+        own = [i for i in heads if i <= n]
+        start = 1 if not own else own[-2] if own[-1] == n and len(own) > 1 else own[-1]
+        stop = next((i for i in heads if i > n), len(lines) + 1) - 1
+        while stop > n and not lines[stop - 1].strip():
+            stop -= 1
+        if stop - start < 40:
+            return read_source(p, file, start, stop)
     while a > 1 and n - a < most and lines[a - 2].strip():
         a -= 1
     while z < len(lines) and z - n < most and lines[z].strip():

@@ -243,7 +243,15 @@ class EditTest(AgentCase):
 
     def test_locate_selection(self):
         loc = self.p.locate(1, [[126, 637, 470, 647]], "The improvement is consistent")
-        self.assertEqual((loc["file"], loc["line_start"]), (METHOD, 15))
+        self.assertEqual((loc["file"], loc["line_start"], loc["said"]), (METHOD, 15, "The improvement is consistent"))
+
+    def test_read_near_takes_whole_bib_entries(self):
+        (self.p.root / "x.bib").write_text("% note\n@article{a,\n  title = {A\n}\n\n@book{b,\n  title = {B}\n}\n\n@misc{c,\n  title = {C}\n}\n", encoding="utf-8")
+        span = lambda n: (lambda s: (s["line_start"], s["line_end"]))(edit.read_near(self.p, "x.bib", n))
+        self.assertEqual(span(7), (6, 8))  # 条目里面：这一条
+        self.assertEqual(span(6), (2, 8))  # 条目开头：多半是前一条没有合上
+        self.assertEqual(span(2), (2, 4))
+        self.assertEqual(span(99), (10, 12))
 
 
 class HandoffTest(AgentCase):
