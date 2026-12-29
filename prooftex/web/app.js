@@ -45,6 +45,8 @@ const ui = {
   pagesKey: null, // 页面上已经换好的是哪份 PDF；docKey 先变，页面画好后才换
   view: null, // 正在显示的修订稿；null 为原 PDF
   viewCmp: null, // 修订稿对应的对比（cmpId）
+  viewKeep: new Set(), // 排这份修订稿时已经保留的：上面没有它们的红绿字
+  going: null, // 刚撤回、还没重新编译好的 { cmp, ids }
   viewPos: null, // 修订稿上各处修改的位置
   rev: null, // 最近一次请求的修订稿 { key, promise, view, pos, error }
   revTimer: 0,
@@ -125,6 +127,10 @@ const cmpId = () => ui.cmp?.data && `${ui.cmp.data.build_id}:${ui.cmp.data.base.
 const staleView = () => !!ui.viewPos && ui.viewCmp !== cmpId();
 /** 一处修改在当前页面上的位置。 */
 const posOf = (h) => (staleView() ? [] : ui.viewPos ? ui.viewPos[h.id] : h.pos) || [];
+/** 刚撤回的：编译好之前它还在页面和列表上，先淡下来。 */
+const isGoing = (h) => !!ui.going && ui.going.cmp === cmpId() && ui.going.ids.has(h.id);
+/** 已经处理了，但页面上还是红绿字：新的修订稿没排好之前，先把颜色褪掉。 */
+const settled = (h) => !!ui.view && !staleView() && ((isKept(h) && !ui.viewKeep.has(h.id)) || isGoing(h));
 /** 列表中显示和排序用：新修订稿排好之前，先按原 PDF 的位置。 */
 const placeOf = (h) => (staleView() ? h.pos : posOf(h))?.[0];
 const showMarks = () => store.get("marks", true);
@@ -285,7 +291,7 @@ async function ensureMarkup(build) {
   if (!showMarks() || cmp?.build_id !== build || !pendingHunks().length) { ui.rev = null; renderMarkState(); return { view: null, pos: null }; }
   const keep = hunks().filter(isKept).map((h) => h.id), key = `${ui.cmp.key}|${keep.join()}`;
   if (ui.rev?.key !== key) {
-    const rev = { key, cmp: cmpId(), view: null, pos: null, error: null, busy: true, start: Date.now() };
+    const rev = { key, keep, cmp: cmpId(), view: null, pos: null, error: null, busy: true, start: Date.now() };
     rev.promise = api("/api/markup", { build, base: cmp.base.sha, keep })
       .then((r) => { if (r.view) Object.assign(rev, { view: r.view, pos: r.pos }); }, (e) => { rev.error = e.message; })
       .finally(() => {
@@ -552,7 +558,7 @@ async function loadPdf(buildId, rev = null) {
   if (ui.docKey && hold()) { task.destroy(); ui.deferred = true; return; } // 下载期间作者开始选字或写批注
   const old = ui.task, mine = ui.loadSeq = (ui.loadSeq || 0) + 1;
   const next = { doc, key: `${buildId}:${view || ""}`, stop: () => root !== ui.projectRoot || mine !== ui.loadSeq, enter: () => {
-    Object.assign(ui, { task, doc, objects: [], docKey: next.key, loaded: buildId, view, viewPos: view ? rev.pos : null, viewCmp: view ? rev.cmp : null });
+    Object.assign(ui, { task, doc, objects: [], docKey: next.key, loaded: buildId, view, viewPos: view ? rev.pos : null, viewCmp: view ? rev.cmp : null, viewKeep: new Set(rev?.keep) });
     if (st && ui.state && !ui.inflight) ui.state.comments = share(ui.state.comments, st.comments); // 批注换算到这份 PDF 上的位置
     loadExtras(buildId, view).catch(() => {}); // 图表位置和目录稍后补上，不耽误先看到论文
     closeComposer();
@@ -1601,12 +1607,19 @@ function drawComments(info) {
 /** 改动：左侧竖线。修订稿里增删的文字已排在正文中；排不出修订稿时，在文本层中找出新增的文字和删除处。 */
 function drawChanges(info) {
   info.bars = []; // 竖线的位置：开着译文时，点竖线看修改
+  const calmed = info.calmed || new Set();
+  info.calmed = new Set();
+  info.sheet.querySelectorAll(".settled").forEach((n) => n.remove());
   if (ui.cmp?.data?.build_id !== ui.loaded) return; // 对比结果已更新、页面还没换上：位置对不上，先不画
   for (const h of hunks()) {
     for (const pos of posOf(h)) {
       if (pos.page !== info.num || !pos.rects.length) continue;
       const wide = pos.rects.filter((r) => r[2] - r[0] >= 12), rects = wide.length ? wide : pos.rects; // 表格单元格间的零碎空白不标
-      const act = ui.active === h.id ? " active" : "", kept = isKept(h) && !act;
+      const act = ui.active === h.id ? " active" : "", kept = (isKept(h) || isGoing(h)) && !act;
+      if (settled(h)) { // 放在文字下面、标记之外单独一层：和纸面混合，只去掉颜色，字还在
+        for (const r of mergeLineRects(rects, 0.5, 60, middle(info))) info.sheet.append(box(`settled${calmed.has(h.id) ? "" : " now"}`, [r[0] - 1, r[1] - 1, r[2] + 1, r[3] + 2]));
+        info.calmed.add(h.id);
+      }
       for (const part of splitBlocks(mergeLineRects(rects, 0, 60, middle(info)))) { // 跨栏或带脚注的，每一块各画一条
         const y0 = Math.min(...part.map((r) => r[1])), y1 = Math.max(...part.map((r) => r[3]));
         const x = barLeft(info, columnLeft(info, part));
@@ -2118,6 +2131,7 @@ async function accept(hs, cs, said, more = together(hs, cs)) {
 }
 
 function keep(h) {
+  if (isGoing(h)) return;
   hideChangePop();
   if (isKept(h)) {
     ui.kept.delete(keyOf(h));
@@ -2194,10 +2208,17 @@ async function changeSource(path, body, msg) {
 }
 
 async function revert(ids) {
+  if (hunks().some((h) => ids.includes(h.id) && isGoing(h))) return; // 正在撤回，又按了一次
+  ui.going = { cmp: cmpId(), ids: new Set(ids) };
+  redraw(ids);
   try {
     await changeSource("/api/revert", { build: ui.cmp.data.build_id, base: ui.cmp.data.base.sha, hunks: ids },
       ids.length === 1 ? "已撤回这处修改" : `已撤回 ${ids.length} 处修改`);
-  } catch (e) { fail(e); }
+  } catch (e) {
+    ui.going = null; // 没撤成：颜色还给它
+    redraw(ids);
+    fail(e);
+  }
 }
 
 async function revertAll() {
@@ -2980,7 +3001,7 @@ function sectionHead(s, page) {
 /** 一处修改的卡片。why：按哪几条批注改的；talk：对这处修改的评论；turn：从这里起到了另一页。会变的都写进 sig。 */
 function changeCard(h, why, talk, turn) {
   const page = placeOf(h)?.page, active = ui.active === h.id, kept = isKept(h), open = active || !kept;
-  return { sig: [h.id, uid(h), page, turn, ui.only.kind === "number", active, kept, aiRunning(), ui.commenting === keyOf(h), why.map(uid), "/", talk.map(uid)].join(), make: () => listItem(`change ${kept ? "kept" : ""}${turn && !KIND[h.kind] ? " idle" : ""}`, h.id, () => select(h.id, { scrollDoc: true }),
+  return { sig: [h.id, uid(h), page, turn, ui.only.kind === "number", active, kept, isGoing(h), aiRunning(), ui.commenting === keyOf(h), why.map(uid), "/", talk.map(uid)].join(), make: () => listItem(`change ${kept ? "kept" : ""}${isGoing(h) ? " going" : ""}${turn && !KIND[h.kind] ? " idle" : ""}`, h.id, () => select(h.id, { scrollDoc: true }),
     kept ? el("span", { class: "kept-mark", title: "已保留" }, icon("check"), el("span", { class: "said", text: "已保留" })) : null,
     turn || KIND[h.kind] ? el("div", { class: "head" }, KIND[h.kind] ? el("span", { text: KIND[h.kind] }) : null,
       el("span", { class: "grow" }), turn ? el("span", { class: "where", text: pageName(page) }) : null) : null,

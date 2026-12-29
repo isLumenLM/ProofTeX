@@ -219,6 +219,7 @@ main { flex: 1; display: flex; min-height: 0; position: relative; }
 .page .textLayer ::selection { background: rgba(255, 196, 20, .5); }
 .page .textLayer ::highlight(find) { color: transparent; }
 /* 整层与纸面正片叠底：文字保持黑色，不被底色冲淡 */
+.settled { position: absolute; z-index: 1; background: #888; mix-blend-mode: saturation; pointer-events: none; } .settled.now { animation: w-in .3s ease-out; } /* 灰色没有饱和度：盖住的红绿字只剩明暗 */
 .page .overlay { position: absolute; inset: 0; z-index: 3; pointer-events: none; mix-blend-mode: multiply; }
 body.alt-drag .page .textLayer { pointer-events: none; }
 body.alt-drag .page { cursor: crosshair; }
@@ -471,7 +472,7 @@ body.side-hidden:not(.no-project) #rail { display: flex; }
 .item:focus-visible { outline-offset: -2px; }
 .item:hover { background: color-mix(in srgb, var(--slip) 42%, transparent); }
 .item.active { z-index: 1; margin-block: 6px; background: var(--slip); box-shadow: var(--cast-s); cursor: auto; }
-.item.closed, .item.kept { color: var(--muted); }
+.item.closed, .item.kept { color: var(--muted); } .item.going { opacity: .45; pointer-events: none; }
 .item .head { display: flex; gap: 8px; align-items: center; min-height: 20px; font-size: 12.5px; line-height: 20px; color: var(--muted); }
 .item .head .where { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .item .head > .where:last-child { font: 14px/20px var(--song); }

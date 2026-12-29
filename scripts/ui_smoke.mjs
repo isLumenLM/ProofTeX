@@ -570,6 +570,7 @@ async function part1() {
   await cdp.click(`#change-list .item[data-id="${order[0]}"] .keep`);
   await cdp.waitFor(`document.getElementById("change-count").textContent === "1" && document.querySelector("#change-list .item.kept") && document.querySelector("#pages .chg-bar.kept")`, 3000, "保留一处");
   check(await cdp.eval(`document.querySelector("#change-list .item.active")?.dataset.id === ${JSON.stringify(order[1])}`), "保留一处修改后自动转到下一处");
+  check(await cdp.eval(`document.body.dataset.view && document.querySelectorAll("#pages .settled").length > 0`), "保留后，页面上那一处立刻褪掉红绿色，不等重新排版");
   await sleep(500);
   await cdp.shot("06b-kept");
   await cdp.click(`#change-list .item.kept`);
@@ -578,6 +579,7 @@ async function part1() {
   check(still[0] === still[1], "排修订稿的进度出现时，修改列表不跟着往下跳", still);
   await cdp.click(`#change-list .item.kept .keep`);
   await cdp.waitFor(`document.getElementById("change-count").textContent === "2"`, 3000, "取消保留");
+  check(await cdp.eval(`document.querySelectorAll("#pages .settled").length === 0`), "取消保留，颜色还回来");
   await key("f", "KeyF", 2);
   await cdp.waitFor(`!document.getElementById("find-bar").hidden`, 3000, "查找栏");
   await cdp.type("#find-text", "synthetic accuracy");
@@ -710,7 +712,9 @@ async function part1() {
   await cdp.shot("07-change-pop");
   check(await cdp.eval(`!document.querySelector("#chg-pop .diff") && document.getElementById("chg-pop").textContent.includes("按批注改")`), "修改的小窗写明缘由，不重复正文里已有的改前改后");
   await cdp.click("#chg-pop .revert");
+  check(await cdp.waitFor(`document.querySelector("#change-list .item.going") && document.querySelector("#pages .settled")`, 2000, "撤回中").catch(() => false), "按下撤回，页面和列表上那一处马上淡下来");
   await cdp.waitFor(`document.body.dataset.build === "3" && document.getElementById("change-count").textContent === "1"`, 60000, "撤回后重新编译");
+  check(await cdp.eval(`!document.querySelector("#change-list .item.going")`), "撤回后留下的那一处不受影响");
   check(src().includes("all three") && src().includes("79.9"), "只撤回选中的一处，另一处保留");
   await cdp.click("#toast-undo");
   await cdp.waitFor(`document.body.dataset.build === "4" && document.getElementById("change-count").textContent === "2"`, 60000, "撤销撤回");
