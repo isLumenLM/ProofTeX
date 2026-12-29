@@ -3,7 +3,7 @@
 // 译过的段落存在本机，稿件改动后只需补译改过的几段。没有点翻译时不发送任何内容。
 import { $, api, ask, el, fail, store, toast } from "/static/util.js";
 import { closest, linkLines, paragraphs, sentences } from "/static/lines.js";
-import { squash } from "/static/text.js";
+import { squash, tidy } from "/static/text.js";
 
 const BATCH_CHARS = 3200, BATCH_MAX = 12;
 let app = null; // { ui, pageLines, sentenceRects, goTo, currentPage, redraw, openPdf, settings, setup, open }
@@ -265,8 +265,8 @@ export async function open(slot) {
 
 /** 一段里零散译过的文字。 */
 const pickRows = (p) => (p.picks || []).map((k) => el("div", { class: "ft-pick" },
-  el("div", { class: "ft-from" }, el("span", { text: k.text }), el("button", { type: "button", class: "quiet", text: "移除", title: "不再显示这条译文",
-    onclick: (ev) => { ev.stopPropagation(); keep({ text: k.text, para: k.para, part: true }, "").catch(fail); } })), el("div", { class: "ft-t", text: k.out })));
+  el("div", { class: "ft-from" }, el("span", { text: tidy(k.text) }), el("button", { type: "button", class: "quiet", text: "移除", title: "不再显示这条译文",
+    onclick: (ev) => { ev.stopPropagation(); keep({ text: k.text, para: k.para, part: true }, "").catch(fail); } })), el("div", { class: "ft-t", text: tidy(k.out) })));
 
 // ---------- 显示 ----------
 const both = () => store.get("trOrig", false);
@@ -299,7 +299,7 @@ async function translateAll() {
 /** 原文，一句一句可以点。swap：已经单独译过的句子直接换成译文；after：插在选中那一句下面的内容。 */
 const source = (p, on, swap, after) => sentsOf(p).flatMap((s, i) => {
   const t = swap && ft.texts.get(s);
-  return [i ? " " : "", el("span", { class: `ft-s${t ? " done" : ""}${on === i ? " on" : ""}`, "data-s": i, text: t || s }), on === i ? after : ""];
+  return [i ? " " : "", el("span", { class: `ft-s${t ? " done" : ""}${on === i ? " on" : ""}`, "data-s": i, text: tidy(t || s) }), on === i ? after : ""];
 });
 
 const spin = (text) => el("span", { class: "ft-busy" }, el("span", { class: "spinner" }), text);
@@ -310,7 +310,7 @@ function actions(i, p, s, out) {
   if (ft.busy.has(s || p.text)) { acts.append(spin(s ? "正在译这一句" : "正在译这一段")); return acts; }
   if (s) acts.append(btn(out ? "重译这一句" : "译这一句", () => one(p, s).catch(fail), out ? "" : "primary"));
   if (!ft.busy.has(p.text)) acts.append(btn(ft.texts.has(p.text) ? "重译整段" : sentsOf(p).length > 1 ? "译整段" : "翻译", () => { if (s) pick(i, -1, false); one(p, p.text).catch(fail); }, s || out ? "" : "primary"));
-  if (out) acts.append(btn("复制译文", () => navigator.clipboard.writeText(out).then(() => toast("已复制译文"), () => toast("没能复制，请手动选中译文", { bad: true })), "quiet"));
+  if (out) acts.append(btn("复制译文", () => navigator.clipboard.writeText(tidy(out)).then(() => toast("已复制译文"), () => toast("没能复制，请手动选中译文", { bad: true })), "quiet"));
   return acts;
 }
 
@@ -339,7 +339,7 @@ function note(i, k) {
   const p = ft.paras[i], s = k < 0 ? null : sentsOf(p)[k], t = s ? ft.texts.get(s) : textOf(p), now = s || p.text;
   const on = i === ft.active && (k < 0 || k === ft.sent), id = k < 0 ? `t${i}` : `t${i}.${k}`;
   const b = el("div", { class: `balloon tnote${on ? " active" : ""}`, "data-id": id, tabindex: "0" },
-    el("div", { class: `b-body${t ? "" : " b-src"}`, text: t || (s ? "这一句还没有译文" : "这一段还没有译文") }),
+    el("div", { class: `b-body${t ? "" : " b-src"}`, text: t ? tidy(t) : s ? "这一句还没有译文" : "这一段还没有译文" }),
     ft.errors.has(now) ? el("div", { class: "error", role: "alert", text: ft.errors.get(now) }) : null,
     on ? actions(i, p, s, t) : ft.busy.has(now) ? spin("正在翻译") : null);
   const go = () => { pick(i, k, false); if (shown()) reveal(i, 0.25); };
@@ -372,13 +372,13 @@ function fill(li, p) {
   const s = on && ft.sent >= 0 ? sentsOf(p)[ft.sent] : null, st = s && ft.texts.get(s), out = s ? st : t;
   li.className = `ft-p${p.heading ? " heading" : ""}${on ? " active" : ""}`;
   const err = (x) => ft.errors.has(x) && el("div", { class: "error", role: "alert", text: ft.errors.get(x) });
-  const main = t && el("div", { class: "ft-t", text: t });
+  const main = t && el("div", { class: "ft-t", text: tidy(t) });
   if (!on) {
     const some = !t && many && sentsOf(p).some((x) => ft.texts.has(x)), busy = ft.busy.size && [p.text, ...sentsOf(p)].some((x) => ft.busy.has(x));
     return li.replaceChildren(...[main, ...pickRows(p), (!t || both()) && el("div", { class: `ft-o${t || some ? "" : " clip"}` }, ...source(p, -1, !t)), busy && spin("正在翻译"), err(p.text)].filter(Boolean));
   }
   const acts = actions(Number(li.dataset.i), p, s, out);
-  const here = s && el("div", { class: "ft-here" }, st && el("div", { class: "ft-t", text: st }), err(s) || null, acts);
+  const here = s && el("div", { class: "ft-here" }, st && el("div", { class: "ft-t", text: tidy(st) }), err(s) || null, acts);
   li.replaceChildren(...[!s && acts, !s && err(p.text), main, ...pickRows(p), el("div", { class: "ft-o" }, ...source(p, ft.sent, false, here || ""))].filter(Boolean));
 }
 

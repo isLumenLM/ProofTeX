@@ -166,6 +166,16 @@ test("认出双栏稿：两栏各有不少行才算", () => {
   assert.ok(!twoColumns([]));
 });
 
+test("双栏稿的末页，右栏只有几行也分得开；表格里的数字列不算", () => {
+  const left = Array.from({ length: 30 }, (_, i) => row(`left column text number ${i} goes on and on`, 60 + i * 12, 54, i % 5 === 4 ? 200 : 296.5));
+  const right = [row("the last entry ends here", 60, 316, 520), row("on two short lines.", 72, 316, 420)];
+  const got = groupLines([...left, ...right], 612);
+  assert.deepEqual(got.filter((l) => l.col === 2).map((l) => l.text), ["the last entry ends here", "on two short lines."]);
+  assert.equal(got.findIndex((l) => l.col === 2), 30); // 先读完左栏
+  assert.ok(groupLines([...left.map((r) => ({ ...r, x1: r.x1 + 240 })), row("12", 440, 560, 572)], 612).every((l) => !l.col)); // 单栏
+  assert.ok(groupLines([...left.map((r) => ({ ...r, text: "9.60 10.20 10.80", x0: 220, x1: 296.5 })), row("a note that is beside the table", 60, 316, 520)], 612).every((l) => !l.col));
+});
+
 test("行首的加粗符号和行尾先成行、中间后补：仍是一行；页脚分两截时都去掉", () => {
   const one = groupLines([row("resolves the failure modes", 100, 300, 500, 10), row("2", 101, 72, 77), row("x 2 Quadrants.", 101, 80, 200), row("Figure 3 shows how it", 100, 203, 298)], 560);
   assert.deepEqual(one.map((l) => l.text), ["2 x 2 Quadrants. Figure 3 shows how it resolves the failure modes"]);

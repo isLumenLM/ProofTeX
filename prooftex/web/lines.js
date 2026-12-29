@@ -46,6 +46,23 @@ function gutter(all, c) {
   return wide >= n * 0.6;
 }
 
+/** 双栏稿的末页，右栏常常只有几行，按字数看像单栏：左边各行大多齐着栏缝收尾，右边的字都从栏缝另一侧起，几乎没有跨过去的。 */
+function shortRight(all, c, pageWidth) {
+  const left = [], starts = all.filter((r) => r.x0 >= c - 2 && r.text.trim().length > 3).map((r) => r.x0);
+  let over = 0;
+  for (const r of [...all].sort((a, b) => mid(a) - mid(b))) {
+    if (r.x0 >= c - 2) continue;
+    if (r.x1 > c + 2) { over += r.text.length; continue; }
+    const row = left.at(-1);
+    if (row && overlap(row, r) > Math.min(row.h, r.h) * 0.5) row.x1 = Math.max(row.x1, r.x1);
+    else left.push({ ...r });
+  }
+  if (!starts.length || left.length < 8 || over > all.reduce((s, r) => s + r.text.length, 0) * 0.05) return false;
+  const edge = left.map((r) => r.x1).sort((a, b) => a - b)[Math.floor(left.length * 0.6)], gap = Math.min(...starts) - edge;
+  const full = left.filter((r) => Math.abs(r.x1 - edge) < 1.5 && r.x1 - r.x0 > pageWidth * 0.25); // 排满一栏的行；表格里的数字列没有这么宽
+  return full.length >= left.length * 0.5 && c - edge < pageWidth * 0.05 && gap > 6 && gap < pageWidth * 0.08;
+}
+
 /** 单栏的页面上有一张大表：数字列会让它看起来像双栏。这时左右都有字的行多半分成很多小段，而连成一长段的文字大多跨过页面正中。 */
 function spansCentre(all, c, pageWidth) {
   const runs = [];
@@ -82,7 +99,8 @@ export function groupLines(items, pageWidth) {
   const body = [...weight].sort((a, b) => b[1] - a[1])[0][0];
   // 双栏：两侧都有不少文字，跨过页面正中的很少
   const c = pageWidth / 2, sum = (f) => all.filter(f).reduce((s, r) => s + r.text.length, 0), total = sum(() => true);
-  const two = gutter(all, c) && sum((r) => r.x1 <= c + 2) > total * 0.15 && sum((r) => r.x0 >= c - 2) > total * 0.15 && sum((r) => r.x0 < c - 12 && r.x1 > c + 12) < total * 0.3 && !spansCentre(all, c, pageWidth);
+  const two = sum((r) => r.x0 >= c - 2) <= total * 0.15 ? shortRight(all, c, pageWidth)
+    : gutter(all, c) && sum((r) => r.x1 <= c + 2) > total * 0.15 && sum((r) => r.x0 < c - 12 && r.x1 > c + 12) < total * 0.3 && !spansCentre(all, c, pageWidth);
   const side = (r) => (!two ? 0 : r.x1 <= c + 4 ? 1 : r.x0 >= c - 4 ? 2 : 0);
   const lines = [];
   // 先用正常大小的字搭出各行，上下标、标点等小碎片再归进去

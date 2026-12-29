@@ -356,6 +356,21 @@ class SyncTeX:
             del x["box"]
         return out
 
+    def heading(self, rel: str, line: int) -> tuple[int, float, float] | None:
+        """写着标题的这一行源码排在哪里：(页, x, y)。
+
+        标题前面没有空行时，前一段的各行也记在这一行上，但里面有更早的源码行，或者来自前一个文件；换页时整栏的外框也会记上，但高得多。
+        """
+        tags, rows = set(self.tag_for(rel)), []
+        for num, _, x in sorted((r for t in tags for r in self._by_line.get((t, line), ())), key=lambda r: r[:2]):
+            hb = x.hbox
+            if hb and hb.w > 1 and hb.ht + hb.dp < 60 and all(y.tag in tags and y.line >= line for y in hb.leaves if y.tag in self.rel) and (num, hb) not in rows:
+                rows.append((num, hb))
+        same = lambda a, b: a[0] == b[0] and abs(a[1].v - b[1].v) < 1
+        # XeTeX 不记文字，前一段只剩一个词的末行会混进来：标题的编号另装在一个小盒子里，同一排有两个的才是
+        sure = [r for r in rows if any(y.kind == "x" for y in r[1].leaves)] or [r for r in rows if any(q is not r and same(q, r) for q in rows)] or rows
+        return (sure[0][0], sure[0][1].h, min(b.v - b.ht for n, b in rows if same((n, b), sure[0]))) if sure else None
+
     def floats(self, rel: str, line_start: int, line_end: int) -> list[dict]:
         """图、表等浮动体的外框：在 \\end 那一行装好的竖盒，图、表格和标题都在里面。没有这样的盒子时按各行的位置合并。"""
         tags, out = set(self.tag_for(rel)), {}

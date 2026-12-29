@@ -468,11 +468,14 @@ class Project:
             if not h or not rel.endswith(".tex"):
                 continue
             for level, title, line in find_headings(get_blob(self.conn, h).decode("utf-8", errors="replace")):
-                hits = st.forward(rel, line, line)
-                if hits:
-                    out.append({"level": level, "title": title, "file": rel, "line": line, "page": hits[0]["page"], "x": round(min(r[0] for r in hits[0]["rects"]), 1),
-                                "y": round(min(r[1] for r in hits[0]["rects"]), 1)})
-        out.sort(key=lambda x: (x["page"], x["y"]))
+                at = st.heading(rel, line)
+                if at is None and (hits := st.forward(rel, line, line, block=True)):
+                    at = hits[0]["page"], min(r[0] for r in hits[0]["rects"]), min(r[1] for r in hits[0]["rects"])
+                if at:
+                    out.append({"level": level, "title": title, "file": rel, "line": line, "page": at[0], "x": round(at[1], 1), "y": round(at[2], 1)})
+        sizes = json.loads(b["page_sizes"] or "[]")
+        right = lambda x: x["page"] <= len(sizes) and x["x"] > sizes[x["page"] - 1][0] / 2 - 4  # 双栏：先读完左栏再读右栏
+        out.sort(key=lambda x: (x["page"], right(x), x["y"]))
         cfg, toc = self.config(), json.loads(b["issues"] or "{}").get("toc")
         if toc is None and b["id"] == self.latest_build()["id"]:  # 以前编译的：辅助文件还在，补记下来，下次编译失败时也有编号
             toc = bld.section_numbers(self.root / cfg.out_dir, cfg.stem)

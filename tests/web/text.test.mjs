@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { mergeLineRects } from "../../prooftex/web/geometry.js";
-import { allMatches, restOnPage, squash, withGaps } from "../../prooftex/web/text.js";
+import { allMatches, restOnPage, squash, tidy, withGaps } from "../../prooftex/web/text.js";
 
 test("查找忽略空白、换行和大小写，并能对应回原文位置", () => {
   const { text, map } = squash(["The Loss ", "is\n de", "fined"]);
@@ -24,6 +24,12 @@ test("修订稿里夹着删去的字：整句仍然找得到，取夹得最少�
   assert.equal(withGaps(page, "somethingelseentirely"), null);
   const twice = `${want.slice(0, 20)}xx${want.slice(20)}${want.slice(0, 20)}yyyyyy${want.slice(20)}`;
   assert.deepEqual(withGaps(twice, want), [0, want.length + 2]);
+});
+
+test("另画上去的重音放回字母头上；网址、温度、撇号不动", () => {
+  assert.equal(tidy("where ¯cs and ¯ ct are averages, ˆθ is it"), "where c̄s and c̄t are averages, θ̂ is it");
+  assert.equal(tidy("Andr´e, Garc´ıa, M¨uller, Erd˝os, vari`ete, ˚Angstr¨om, Curac¸ao"), "André, García, Müller, Erdős, variète, Ångström, Curaçao");
+  assert.equal(tidy("example.org/˜doe at 25 ˚C, it´s `a' x˜1"), "example.org/˜doe at 25 ˚C, it´s `a' x˜1");
 });
 
 test("没有内容时不匹配；重复出现时全部找到", () => {

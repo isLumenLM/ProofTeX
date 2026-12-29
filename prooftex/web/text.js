@@ -72,6 +72,16 @@ export function withGaps(text, want, most = 500) {
   return null;
 }
 
+const MARKS = { "¯": "\u0304", "ˉ": "\u0304", "ˆ": "\u0302", "˜": "\u0303", "˙": "\u0307", "¨": "\u0308", "´": "\u0301", "`": "\u0300", "ˇ": "\u030c", "˘": "\u0306", "˚": "\u030a", "˝": "\u030b", "\u20d7": "\u20d7" };
+const LOOSE = /([¯ˉˆ¨˙ˇ˘˝\u20d7]|(?<!\/)˜) ?(\p{L})|(´)([aceilnoruyzıACEILNORSUYZ]|s(?=\p{L}))|(?<=\p{L})(`)([aeiouıAEIOU])|(˚)([AaUu])/gu;
+/** 公式和老字体里的重音是另画上去的，从 PDF 取出来时跑到了字母前面（¯c、Andr´e）：放回字母头上。只用来显示，不用来查找。 */
+export function tidy(text) {
+  return text.replace(LOOSE, (all, ...g) => {
+    const [mark, letter] = g.slice(0, 8).filter(Boolean);
+    return ({ ı: "i", ȷ: "j" }[letter] || letter).concat(MARKS[mark]).normalize("NFC");
+  }).replace(/([cCsS]) ?¸/g, (all, letter) => `${letter}\u0327`.normalize("NFC"));
+}
+
 export function allMatches(text, want) {
   const out = [];
   if (want) for (let k = text.indexOf(want); k >= 0; k = text.indexOf(want, k + want.length)) out.push(k);

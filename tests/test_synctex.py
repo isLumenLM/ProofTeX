@@ -134,6 +134,47 @@ class FormulaBoxTest(unittest.TestCase):
                     self.assertTrue(all(4 <= b[3] - b[1] <= 75 and b[1] > 60 for b in at[3]), at)
 
 
+class HeadingTest(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("pdflatex") and shutil.which("xelatex"), "需要 TeX")
+    def test_headings_are_where_they_are_printed(self):
+        """标题前面没有空行、上一个文件末尾没有换行、正好换栏换页时，前一段的各行也记在标题那一行上，不能当成标题。实际位置由 TeX 自己写出来。"""
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, True)
+        words = "Synthetic filler words go on for a while so that the paragraph takes some lines "
+
+        def run(job):
+            engine, layout, shift = job
+            d = tmp / f"{engine}{layout}{shift}"
+            d.mkdir()
+            head = lambda i: f"\\{'sub' * (i % 2)}section{{Synthetic part {i}\\at{{{i}}}}}"
+            src = [f"\\documentclass[{layout}]{{article}}\\pdfpagewidth=\\paperwidth\\pdfpageheight=\\paperheight\\newwrite\\log\\immediate\\openout\\log=at.txt",
+                   "\\DeclareRobustCommand\\at[1]{\\pdfsavepos\\write\\log{#1 \\the\\value{page} \\the\\pdflastxpos\\space\\the\\pdflastypos}}",
+                   "\\begin{document}", f"\\noindent\\rule{{1pt}}{{{shift}pt}}\n"]
+            for i in range(24):
+                n = 3 + i * 7 % 11
+                if i % 3 == 2:  # 前一段在另一个文件里，末尾没有换行
+                    (d / f"p{i}.tex").write_text(words * n + "and end.", encoding="utf-8")
+                    src += [f"\\input{{p{i}}}", head(i)]
+                else:
+                    src += [words * n + "and end." + "\n" * (i % 3), head(i)]
+            text = "\n".join([*src, words, "\\end{document}"])
+            (d / "m.tex").write_text(text, encoding="utf-8")
+            for _ in range(2):
+                subprocess.run([engine, "-synctex=1", "-interaction=batchmode", "m.tex"], cwd=d, stdout=subprocess.DEVNULL, timeout=120)
+            st = SyncTeX.load(d / "m.synctex.gz")
+            st.map_inputs(d)
+            high = page_sizes(d / "m.pdf")[0][1]
+            real = {int(i): (int(p), int(x) / 65781.76, high - int(y) / 65781.76) for i, p, x, y in map(str.split, (d / "at.txt").read_text().splitlines())}
+            lines = text.split("\n")
+            return job, [(i, st.heading("m.tex", next(k for k, s in enumerate(lines, 1) if f"\\at{{{i}}}" in s)), real[i]) for i in range(24)]
+
+        with ThreadPoolExecutor(4) as pool:
+            for job, got in pool.map(run, [(e, layout, s) for e in ("pdflatex", "xelatex") for layout, s in (("twocolumn", 0), ("twocolumn", 95), ("11pt", 30))]):
+                for i, at, (page, x, base) in got:
+                    self.assertEqual(at and at[0], page, (job, i, at, page))
+                    self.assertTrue(0 <= x - at[1] < 170 and 4 < base - at[2] < 22, (job, i, at, x, base))
+
+
 if __name__ == "__main__":
     unittest.main()
 

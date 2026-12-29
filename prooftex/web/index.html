@@ -265,7 +265,7 @@
   </dialog>
 
   <dialog id="review-dialog" aria-labelledby="rvd-title">
-    <div class="dlg-head"><h2 id="rvd-title">导入审稿意见</h2><button type="button" class="quiet icon" data-close aria-label="关闭"><svg class="i"><use href="#i-close"/></svg></button></div>
+    <div class="dlg-head"><h2 tabindex="-1" autofocus id="rvd-title">导入审稿意见</h2><button type="button" class="quiet icon" data-close aria-label="关闭"><svg class="i"><use href="#i-close"/></svg></button></div>
     <div id="rvd-paste">
       <p>把编辑部来信里的审稿意见整段粘贴进来，会按审稿人和序号拆成一条条批注。</p>
       <textarea id="rvd-text" rows="14" aria-label="审稿意见" spellcheck="false" placeholder="Reviewer 1:&#10;1. The baseline in Table 2 is weak…&#10;2. …&#10;&#10;Reviewer 2:&#10;1. …"></textarea>
@@ -281,21 +281,21 @@
   </dialog>
 
   <dialog id="letter-dialog" aria-labelledby="letter-title">
-    <div class="dlg-head"><h2 id="letter-title">导出回复信</h2><button type="button" class="quiet icon" data-close aria-label="关闭"><svg class="i"><use href="#i-close"/></svg></button></div>
+    <div class="dlg-head"><h2 tabindex="-1" autofocus id="letter-title">导出回复信</h2><button type="button" class="quiet icon" data-close aria-label="关闭"><svg class="i"><use href="#i-close"/></svg></button></div>
     <p id="letter-info"></p>
     <p class="where">按来信的顺序列出每条意见、你的回复和改动后的文字，附页码和章节。寄出前请通读一遍。</p>
     <div class="row end"><button type="button" id="letter-tex">LaTeX（.tex）</button><button type="button" id="letter-docx" class="primary">Word（.docx）</button></div>
   </dialog>
 
   <dialog id="btw-dialog" aria-labelledby="btw-title">
-    <div class="dlg-head"><h2 id="btw-title">两个版本之间的改动</h2><button type="button" id="btw-close" class="quiet icon" data-close aria-label="关闭"><svg class="i"><use href="#i-close"/></svg></button></div>
+    <div class="dlg-head"><h2 tabindex="-1" autofocus id="btw-title">两个版本之间的改动</h2><button type="button" id="btw-close" class="quiet icon" data-close aria-label="关闭"><svg class="i"><use href="#i-close"/></svg></button></div>
     <div class="grid"><label for="btw-base">从</label><select id="btw-base"></select><label for="btw-head">到</label><select id="btw-head"></select></div>
     <p id="btw-note" class="where"></p>
     <ol id="btw-list"></ol>
   </dialog>
 
   <dialog id="keys-dialog" aria-labelledby="keys-title">
-    <div class="dlg-head"><h2 id="keys-title">快捷键和鼠标操作</h2><button type="button" class="quiet icon" data-close aria-label="关闭"><svg class="i"><use href="#i-close"/></svg></button></div>
+    <div class="dlg-head"><h2 tabindex="-1" autofocus id="keys-title">快捷键和鼠标操作</h2><button type="button" class="quiet icon" data-close aria-label="关闭"><svg class="i"><use href="#i-close"/></svg></button></div>
     <dl id="keys-list">
       <dt>选中文字</dt><dd>写批注；双击可选一个词</dd>
       <dt>行首的 <kbd>+</kbd></dt><dd>批注鼠标停过的那一句；直接从页边点则取整行，句子不完整时自动取到整句</dd>
@@ -322,7 +322,7 @@
 
   <dialog id="tr-dialog" aria-labelledby="tr-title">
     <form id="tr-form">
-      <div class="dlg-head"><h2 id="tr-title">翻译设置</h2><button type="button" class="quiet icon" data-close aria-label="关闭"><svg class="i"><use href="#i-close"/></svg></button></div>
+      <div class="dlg-head"><h2 tabindex="-1" autofocus id="tr-title">翻译设置</h2><button type="button" class="quiet icon" data-close aria-label="关闭"><svg class="i"><use href="#i-close"/></svg></button></div>
       <p>翻译选中的文字、整段或全文时，那些文字会发给你在这里选的服务。没有点翻译的时候不会发送任何内容。</p>
       <div class="tr-via" role="radiogroup" aria-label="用什么翻译">
         <label><input type="radio" name="tr-via" value="agent"> 这台电脑上的 AI 工具</label>
@@ -352,7 +352,7 @@
   </dialog>
 
   <dialog id="ai-dialog" aria-labelledby="ai-dlg-title">
-    <div class="dlg-head"><h2 id="ai-dlg-title">连接 AI</h2><button type="button" id="ai-dialog-close" class="quiet icon" data-close aria-label="关闭"><svg class="i"><use href="#i-close"/></svg></button></div>
+    <div class="dlg-head"><h2 tabindex="-1" autofocus id="ai-dlg-title">连接 AI</h2><button type="button" id="ai-dialog-close" class="quiet icon" data-close aria-label="关闭"><svg class="i"><use href="#i-close"/></svg></button></div>
     <p>你的 AI 在它自己的窗口里运行，通过命令行读你的批注、回复你、交回修改。每台电脑只需设置一次。</p>
     <section>
       <h3>装给这台电脑上的 AI</h3>
@@ -377,7 +377,7 @@
   </dialog>
 
   <dialog id="project-dialog" aria-labelledby="project-title">
-    <div class="dlg-head"><h2 id="project-title">打开稿件</h2><button type="button" id="project-close" class="quiet icon" data-close aria-label="关闭"><svg class="i"><use href="#i-close"/></svg></button></div>
+    <div class="dlg-head"><h2 tabindex="-1" autofocus id="project-title">打开稿件</h2><button type="button" id="project-close" class="quiet icon" data-close aria-label="关闭"><svg class="i"><use href="#i-close"/></svg></button></div>
     <div id="tools-missing" class="notice" hidden></div>
     <section>
       <h3>从文件夹打开</h3>
@@ -405,7 +405,7 @@
   </dialog>
 
   <dialog id="papers-dialog" aria-labelledby="papers-title">
-    <div class="dlg-head"><h2 id="papers-title">全部稿件</h2><button type="button" class="quiet icon" data-close aria-label="关闭"><svg class="i"><use href="#i-close"/></svg></button></div>
+    <div class="dlg-head"><h2 tabindex="-1" autofocus id="papers-title">全部稿件</h2><button type="button" class="quiet icon" data-close aria-label="关闭"><svg class="i"><use href="#i-close"/></svg></button></div>
     <p id="papers-sum" class="where" role="status"></p>
     <table id="papers-table">
       <thead><tr><th scope="col">稿件</th><th scope="col">定稿</th><th scope="col">等你处理</th><th scope="col">等 AI 处理</th><th scope="col">截止</th><th scope="col">最近改动</th><td></td></tr></thead>
@@ -416,7 +416,7 @@
   </dialog>
 
   <dialog id="settings-dialog" aria-labelledby="settings-title">
-    <div class="dlg-head"><h2 id="settings-title">稿件设置</h2><button type="button" id="settings-close" class="quiet icon" data-close aria-label="关闭"><svg class="i"><use href="#i-close"/></svg></button></div>
+    <div class="dlg-head"><h2 tabindex="-1" autofocus id="settings-title">稿件设置</h2><button type="button" id="settings-close" class="quiet icon" data-close aria-label="关闭"><svg class="i"><use href="#i-close"/></svg></button></div>
     <p id="current-path" class="where"></p>
     <div id="detect-notice" class="notice" hidden></div>
     <div class="grid">

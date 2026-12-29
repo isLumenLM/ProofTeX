@@ -894,6 +894,30 @@ async function part4() {
   const mended = await cdp.waitFor(`document.getElementById("editor").hidden && document.getElementById("build-warning").hidden && !document.querySelector("#btn-build.busy")`, 60000, "改好后编译通过").catch(() => false);
   check(mended && fix[0] === "\\undefinedcommandforsmoketest" && fix[1].startsWith("main.tex") && fix[2] && !fs.readFileSync(main, "utf-8").includes("undefinedcommand"), "编译失败时打开出错的几行，原处改好", fix);
 
+  step("没用 hyperref 的论文，也能指着编号看");
+  const had = Number(await cdp.eval(`document.body.dataset.build`));
+  fs.writeFileSync(main, fs.readFileSync(main, "utf-8").replace("\\usepackage{hyperref}\n", ""));
+  await cdp.click("#btn-build");
+  await cdp.waitFor(`Number(document.body.dataset.build) > ${had} && document.body.dataset.view?.startsWith(document.body.dataset.build + "-") && !document.querySelector("#btn-marks.busy")`, 60000, "去掉 hyperref 后重新编译");
+  await sleep(600);
+  const point = async (what, side = "end", by = -2) => { // 把鼠标移到这几个字的末尾（或开头之前），说出看到了什么
+    await cdp.mouse("mouseMoved", 20, 500, 0);
+    let to = (await cdp.find(what))[side];
+    await cdp.eval(`document.getElementById("viewer").scrollBy(0, ${to[1] - 420})`);
+    await sleep(400);
+    to = (await cdp.find(what))[side];
+    await cdp.mouse("mouseMoved", to[0] + by, to[1], 0);
+    await cdp.waitFor(`document.querySelector(".link-hot") && (!document.getElementById("peek").hidden || document.querySelector(".link-to"))`, 2500, what).catch(() => {});
+    return { to, seen: await cdp.eval(`[document.querySelectorAll(".link-hot").length, document.getElementById("peek").hidden ? "" : document.getElementById("peek").textContent, document.querySelectorAll(".link-to").length]`) };
+  };
+  const [ref, tab, own] = [await point("examples [1"), await point("in Table 1"), await point("Synthetic accuracy", "start", -14)];
+  check(tab.seen[0] === 1 && (tab.seen[2] === 1 || tab.seen[1].startsWith("第")) && own.seen[0] === 0, "没有链接的论文里，指到“Table 1”也能看到那张表；表题自己的编号不算", [tab.seen, own.seen]);
+  const again = await point("examples [1");
+  await cdp.shot("10c-no-hyperref");
+  await cdp.clickAt(again.to[0] - 2, again.to[1]);
+  const moved = await cdp.waitFor(`document.getElementById("page-input").value === "2" && !document.getElementById("btn-back").hidden`, 5000, "点引用跳过去").catch(() => false);
+  check(ref.seen[0] === 1 && ref.seen[1] === "第 2 页" && moved, "指到 [1] 看到那条文献，点一下跳过去", [ref.seen, again.seen, moved]);
+
   noErrors();
 }
 

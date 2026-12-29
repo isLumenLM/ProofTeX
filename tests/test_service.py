@@ -107,6 +107,18 @@ class WorkflowTest(unittest.TestCase):
             heads = p.outline(p.latest_build()["id"])
             self.assertEqual([(h["title"].split()[0], h["no"]) for h in heads], [("Introduction", "1"), ("Method", "2")])
 
+    def test_outline_reads_one_column_after_the_other(self):
+        """双栏：先左栏从上到下，再右栏，不是谁高谁在前；编号照这个次序去对。"""
+        with TempProject() as t:
+            p = Project(t.root)
+            t.fake_build(p)
+            st = p._synctex(p.latest_build(), None)
+            want, spots = [], iter([(1, 320.0, 90.0), (1, 60.0, 400.0)])
+            with mock.patch.object(type(st), "heading", lambda self, rel, line: next(spots, (2, 60.0, 80.0 + line))):
+                want = p.outline(p.latest_build()["id"])
+            self.assertEqual([(h["page"], h["x"]) for h in want][:2], [(1, 60.0), (1, 320.0)])
+            self.assertTrue(all(h["page"] == 2 for h in want[2:]))
+
     def test_numbers_follow_the_order_of_headings(self):
         from prooftex.service import _numbered
         heads = [{"level": 1, "title": t} for t in ("Setup", "Notes", "Setup")]

@@ -324,7 +324,7 @@ svg.leaders { position: absolute; left: 0; top: 0; width: 100%; height: 100%; po
 .link-hot { position: absolute; border-bottom: 1.5px solid #17536f; background: rgba(23, 83, 111, .13); border-radius: 1px 1px 0 0; }
 .link-to { position: absolute; border-radius: 2px; background: rgba(23, 83, 111, .13); animation: dissolve .16s reverse both; }
 #peek { position: absolute; z-index: 14; overflow: hidden; border-radius: 2px; background: #fff; color: #15201e; box-shadow: var(--cast); pointer-events: none; animation: slip .14s var(--ease); }
-#peek canvas { display: block; }
+#peek canvas { display: block; margin-top: 6px; } /* 紧挨着前后几行裁下来的，上面也留一点白 */
 #peek .where { display: block; padding: 0 11px 7px; color: #465752; font: 13.5px/1.3 var(--song); text-align: right; }
 #peek .peek-url { display: block; max-width: 520px; padding: 9px 12px 4px; font: 13px/1.5 var(--mono); overflow-wrap: anywhere; }
 #peek .peek-url + .where { text-align: left; padding-left: 12px; }
@@ -649,7 +649,7 @@ dialog { width: min(600px, calc(100vw - 24px)); max-height: min(86vh, 820px); ov
 dialog[open] { animation: slip .18s var(--ease); }
 dialog::backdrop { background: color-mix(in srgb, var(--desk) 62%, rgba(10, 34, 30, .55)); }
 .dlg-head { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; justify-content: space-between; margin: 0 -10px 0 0; padding: 22px 0 10px; background: var(--slip); }
-dialog h2 { font-size: 24px; }
+dialog h2 { font-size: 24px; } dialog h2:focus { outline: none; } /* 打开时焦点先落在标题上，按 Tab 才到各个按钮 */
 dialog section { margin-top: 24px; }
 dialog h3 { margin-bottom: 8px; }
 dialog h3 button { margin-left: 8px; }

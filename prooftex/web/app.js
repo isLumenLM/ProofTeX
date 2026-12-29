@@ -10,10 +10,11 @@ import { FORMULA, findSentence, groupLines, linkLines, nearestBox, paragraphAt, 
 import { changesFor, handledIds } from "/static/link.js";
 import { destPoint, excerpt, linkAreas } from "/static/links.js";
 import { mentions, rank, rankBelow, startOn } from "/static/place.js";
+import { isOwn, mentionsOn, targets, whereTo } from "/static/refs.js";
 import * as find from "/static/find.js";
 import * as fulltext from "/static/fulltext.js";
 import { plainly } from "/static/texerrors.js";
-import { allMatches, restOnPage, squash, withGaps } from "/static/text.js";
+import { allMatches, restOnPage, squash, tidy, withGaps } from "/static/text.js";
 import { $, TOKEN, api, ask, el, fail, fill, fmtSeconds, fmtTime, hideToast, icon, prose, request, seal, setPaper, showStale, store, toast, uid, undoing, vanish } from "/static/util.js";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = "/static/vendor/pdfjs/pdf.worker.min.mjs";
@@ -531,7 +532,7 @@ async function loadExtras(buildId, view) {
   const [{ objects }, { outline }] = await Promise.all([api(`/api/objects/${buildId}${viewQuery(view)}`), api(`/api/outline/${buildId}${viewQuery(view)}`)]);
   if (ui.docKey !== `${buildId}:${view || ""}`) return;
   Object.assign(ui, { objects, outline });
-  ui.secAt = null;
+  ui.secAt = ui.secPin = null;
   showSection();
   renderOutline();
   await loadProgress();
@@ -636,6 +637,7 @@ async function layoutPages(next) {
   showZoom();
   updatePageLabel();
   showBack();
+  repoint();
   if (swapped) fulltext.docChanged();
   return true;
 }
@@ -823,11 +825,12 @@ function updatePageLabel() {
   showSection();
 }
 
-/** 左侧标出正在读的那一节。 */
+/** 左侧标出正在读的那一节。刚点了哪一节就是哪一节，直到自己滚开。 */
 function showSection() {
-  const info = currentPage(), v = $("viewer").getBoundingClientRect();
+  const info = currentPage(), v = $("viewer").getBoundingClientRect(), pin = ui.secPin;
+  if (pin && !gliding && Math.abs($("viewer").scrollTop - pin.top) > 60) ui.secPin = null;
   const y = info ? (v.top + v.height / 3 - info.el.getBoundingClientRect().top) / info.scale : 0;
-  const i = info ? ui.outline.findLastIndex((o) => o.page < info.num || (o.page === info.num && (o.y || 0) <= y)) : -1;
+  const i = ui.secPin ? pin.i : info ? ui.outline.findLastIndex((o) => o.page < info.num || (o.page === info.num && (o.y || 0) <= y)) : -1;
   if (ui.secAt === i) return;
   ui.secAt = i;
   for (const b of $("out-list").querySelectorAll(".out-go")) b.setAttribute("aria-current", String(b.dataset.at === String(i)));
@@ -866,7 +869,12 @@ function renderOutline() {
   }
   const row = (o, i, s) => {
     const key = s ? s.id : `h${i}`, state = s && s.state !== "heading" ? s.state : null, title = o?.title || s.title, level = o?.level ?? s.level;
-    const jump = () => (o ? go(o.page, o.y, o.x) : go(s.page, s.y));
+    const jump = () => {
+      if (!o) return go(s.page, s.y);
+      go(o.page, o.y, o.x);
+      ui.secPin = { i, top: landing };
+      showSection();
+    };
     const count = (cls, ids, what) => (state && ids.length ? ["\u2060", el("button", { type: "button", class: `out-n ${cls}`, text: ids.length, title: `${ids.length} 条批注${what}，点一下跳过去`, // 前面的字符不让条数单独折到下一行
       "aria-label": `${title}：${ids.length} 条批注${what}`, "data-key": `${key}:${cls}`, onclick: () => visit(ids) })] : []);
     const since = state === "final" && ui.stamped?.id === s.id ? Math.round(performance.now() - ui.stamped.at) : 1e4; // 刚盖上的：列表重画时接着动，不从头来
@@ -990,18 +998,58 @@ function onTravel({ state: s }) {
   if (at.mark) flashBox(info, at.mark); // 刚才点的是哪一个
 }
 
-// ---------- 论文自带的链接：指到引用、图表公式、章节号上，先看一眼那里；点一下过去 ----------
+// ---------- 指到引用、图表公式、章节号上，先看一眼那里；点一下过去 ----------
+/** 论文自带的链接（用了 hyperref 的）。 */
 function linksIn(info) {
   if (!info.links) {
     info.links = [];
-    info.page.getAnnotations().then((xs) => { info.links = linkAreas(xs, info.page.getViewport({ scale: 1 })); }).catch(() => {});
+    info.linked = info.page.getAnnotations().then((xs) => { info.links = linkAreas(xs, info.page.getViewport({ scale: 1 })); }).catch(() => {});
   }
   return info.links;
 }
-const linkAt = (info, [x, y]) => linksIn(info).find(({ rect: r }) => x >= r[0] - 1 && x <= r[2] + 1 && y >= r[1] - 1 && y <= r[3] + 1) || null;
+
+const isBib = (m) => m.kind === "cite" || m.kind === "by";
+const isCite = (dest) => (typeof dest === "string" ? dest.startsWith("cite.") : null); // 指向文献、指向别处；网址不算。用 cite 宏包的，hyperref 只给后一种加链接
+let atlas = null; // 全文里每个编号指的地方 { from：根据什么算的, map, own：论文自己有哪几种链接 }
+/** 没用 hyperref 的论文，[12]、Fig. 3、式 (2) 只是普通的字：从各行里认出来，用起来和链接一样。 */
+function writtenIn(info) {
+  const lines = linesOf(info), from = [ui.pages, ui.objects, ui.outline];
+  if (info.said?.lines !== lines) info.said = { lines, all: mentionsOn(lines), links: NO_LINES };
+  const said = info.said, own = linksIn(info).map((l) => isCite(l.dest));
+  if (!said.all.some((m) => !own.includes(isBib(m)))) return NO_LINES; // 这一页上的都已经是链接
+  if (!atlas || from.some((x, i) => x !== atlas.from[i])) readAtlas(from).catch(() => {});
+  if (!atlas.map || said.map === atlas.map) return said.links;
+  said.map = atlas.map;
+  return (said.links = said.all.filter((m) => !atlas.own.includes(isBib(m))).flatMap((m) => {
+    const to = whereTo(m, atlas.map), [s] = m.spans;
+    if (!to || isOwn(to, atlas.map, info.num, lines[s.line], s.from)) return [];
+    const all = m.spans.map((q) => lineRect(info, lines[q.line], q.from, q.to)).filter(Boolean);
+    return all.map((rect) => ({ rect, all, to })); // 折成两行的，指哪一半都算
+  }));
+}
+
+async function readAtlas(from) {
+  const mine = atlas = { from, map: null }, [pages, objects, outline] = from;
+  await Promise.all(pages.map((p) => (linksIn(p), Promise.all([p.linked, sideLines(p)]))));
+  if (atlas !== mine) return;
+  mine.own = pages.flatMap((p) => p.links.map((l) => isCite(l.dest)));
+  mine.map = targets(pages.map((p) => ({ num: p.num, lines: p.side, objects: objects.filter((o) => o.page === p.num), size: p.size })), outline);
+  repoint(); // 鼠标已经停在编号上了
+}
+
+/** 字小，差一点也算指到了；几个编号挨着时取最近的。 */
+function linkAt(info, [x, y]) {
+  let best = null, least = Infinity;
+  for (const l of [...linksIn(info), ...writtenIn(info)]) {
+    const [x0, y0, x1, y1] = l.rect, dx = Math.max(x0 - x, x - x1, 0), dy = Math.max(y0 - y, y - y1, 0);
+    if (dx <= 2.5 && dy <= 1.5 && dx + dy < least) [best, least] = [l, dx + dy];
+  }
+  return best;
+}
 
 /** 链接指着哪里：{ info, rect }；rect 是那里的内容占的一块。 */
 async function whither(link) {
+  if (link.to) return { info: ui.pages.find((p) => p.num === link.to.page), rect: link.to.rect };
   const doc = ui.doc, d = typeof link.dest === "string" ? await doc.getDestination(link.dest) : link.dest;
   if (!Array.isArray(d)) return null;
   const n = typeof d[0] === "number" ? d[0] : await doc.getPageIndex(d[0]), info = doc === ui.doc && ui.pages[n];
@@ -1022,9 +1070,9 @@ function pointLink(info, link) {
   const open = !$("peek").hidden;
   unpeek();
   if (!link) return;
-  const hot = box("link-hot", link.rect);
-  info.overlay.append(hot);
-  Object.assign(peek, { link, marks: [hot], timer: setTimeout(() => showPeek(info, link).catch(() => {}), open ? 0 : 160) });
+  const hot = (link.all || [link.rect]).map((r) => box("link-hot", r));
+  info.overlay.append(...hot);
+  Object.assign(peek, { link, marks: hot, timer: setTimeout(() => showPeek(info, link).catch(() => {}), open ? 0 : 160) });
 }
 
 function unpeek() {
@@ -1155,7 +1203,7 @@ function align() {
 
 function drawMarks(info) {
   if (hoverBox?.parentElement === info.sheet) showObjectHover(null, null);
-  info.overlay.replaceChildren();
+  info.overlay.replaceChildren(...info.overlay.querySelectorAll(".link-hot, .link-to, .preview, .drag-box")); // 鼠标正指着、正拖着的留着
   for (const m of fulltext.marks(info.num)) info.overlay.append(box(m.one ? "tr-mark one" : "tr-mark", m.rect));
   info.trNotes = fulltext.notes(info.num);
   for (const n of info.trNotes) for (const r of n.rects) info.overlay.append(box(`tr-spot ${n.para ? "para" : "one"}${onLeft(info, r) ? " left" : ""}`, r, { "data-id": n.id }));
@@ -2355,7 +2403,7 @@ function renderComment(c) {
   if (c.review) li.append(el("div", { class: "rv-from", text: reviewLabel(ui.reviewOnly ? { ...c.review, reviewer: "" } : c.review) }));
   const quote = a.selected_text || (a.kind === "region" ? "" : a.source_text) || "";
   if (c.change) li.append(diffNode(c.change));
-  else if (quote) li.append(el("blockquote", {}, el("span", { text: quote })));
+  else if (quote) li.append(el("blockquote", {}, el("span", { text: tidy(quote) })));
   if (a.file && a.locate_status !== "ok" && !closed && !handled(c)) li.append(el("div", { class: "where", text: "这里的原文后来改动过，位置可能不准。" }));
   if (ui.editing === c.id && !(active && inNote())) { li.append(...editForm(c)); return li; }
   if (handled(c) && a.note === "rewritten" && !c.change && active) li.append(el("div", { class: "now" }, el("span", { class: "who", text: "现在：" }), a.source_text));
@@ -2997,6 +3045,7 @@ function dragText(x, y) {
 }
 
 function onPointerMove(ev) {
+  ui.mouse = ev;
   if (ui.down?.from && ev.buttons & 1) return dragText(ev.clientX, ev.clientY);
   if (ui.drag) {
     const { info, start: s, box: d } = ui.drag, cur = toPdf(ev, info);
@@ -3014,6 +3063,13 @@ function onPointerMove(ev) {
   if (info) showLineAdd(info, pt);
   else hideLineAdd();
   showObjectHover(info, info && !onMark && !ui.draft ? objectAt(info, pt) : null);
+}
+
+/** 鼠标没动，底下的页面换了，或者刚知道那里是什么：照它现在的位置再认一次。 */
+function repoint() {
+  const { clientX, clientY, buttons } = ui.mouse || {}, target = ui.mouse && document.elementFromPoint(clientX, clientY);
+  if (!target?.closest("#pages")) pointLink(null, null);
+  else if (!buttons) onPointerMove({ clientX, clientY, buttons, target });
 }
 
 function onPointerUp(ev) {
@@ -3135,7 +3191,7 @@ function openComposer(draft) {
   $("composer").hidden = false;
   $("composer-where").textContent = draft.label || "";
   $("composer-where").hidden = !draft.label;
-  $("composer-quote").textContent = draft.text || "";
+  $("composer-quote").textContent = tidy(draft.text || "");
   $("composer-quote").hidden = !draft.text;
   $("composer-error").textContent = "";
   $("composer-translate").hidden = !draft.text?.trim();
@@ -3483,7 +3539,7 @@ function resetForProject(project) {
   noteAt.clear();
   $("pages").replaceChildren();
   $("editor").hidden = true;
-  Object.assign(ui, { progress: null, outline: [], secAt: null });
+  Object.assign(ui, { progress: null, outline: [], secAt: null, secPin: null });
   renderOutline();
   $("commit-form").hidden = true;
   ui.versions = null;
@@ -4050,7 +4106,7 @@ on("tab-translation", "click", () => setTab("translation"));
 on("viewer", "pointerdown", onPointerDown);
 on("viewer", "mousedown", onMouseDown);
 on("pages", "dblclick", (ev) => setTimeout(() => commentDouble(ev), 0));
-on("pages", "pointerleave", () => { showObjectHover(null, null); hideLineAdd(); pointAt(null); pointLink(null, null); });
+on("pages", "pointerleave", () => { ui.mouse = null; showObjectHover(null, null); hideLineAdd(); pointAt(null); pointLink(null, null); });
 on("viewer", "scroll", updatePageLabel);
 window.addEventListener("popstate", onTravel);
 on("btn-back", "click", () => history.back());
@@ -4068,7 +4124,7 @@ document.addEventListener("copy", (ev) => { // 选中论文里的字，焦点就
   const ta = $("composer-body");
   if (!ui.draft?.text || document.activeElement !== ta || ta.selectionStart !== ta.selectionEnd) return;
   ev.preventDefault();
-  ev.clipboardData.setData("text/plain", ui.draft.text);
+  ev.clipboardData.setData("text/plain", tidy(ui.draft.text));
   toast("已复制选中的文字");
 });
 document.addEventListener("compositionstart", (ev) => { ui.composing = !!ev.target.dataset?.draft; });
