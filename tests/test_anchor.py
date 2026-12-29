@@ -44,6 +44,48 @@ class FindSelectionTest(unittest.TestCase):
         loc = anc.find_selection(DOC, "Completely different words", [2], window=0)
         self.assertEqual(loc.status, "needs_confirm")
 
+    def pick(self, content, selected, line=1):
+        loc = anc.find_selection(content, selected, [line])
+        self.assertEqual(loc.status, "ok", (selected, loc))
+        return content[loc.char_start:loc.char_end]
+
+    def test_formula_or_reference_at_the_edge_is_included(self):
+        doc = ("Then the estimator satisfies the bound with probability at least $1-\\delta$. Results for all runs are in Table~\\ref{tab:x}. "
+               "$\\lambda > 0$ controls the strength of the penalty, and it recovers the result of \\cite{doe} for large $n$.\n")
+        cut = doc.strip().split(". ")
+        self.assertEqual(self.pick(doc, "Then the estimator satisfies the bound with probability at least 1 − δ."), cut[0] + ".")
+        self.assertEqual(self.pick(doc, "Results for all runs are in Table I."), cut[1] + ".")
+        self.assertEqual(self.pick(doc, "λ > 0 controls the strength of the penalty, and it recovers the result of [1] for large n."), cut[2])
+        self.assertEqual(self.pick(doc, "satisfies the bound with probability at least 1 − δ"), "satisfies the bound with probability at least $1-\\delta$")
+        self.assertEqual(self.pick(doc, "controls the strength of the penalty"), "controls the strength of the penalty")
+
+    def test_braces_stay_paired(self):
+        doc = "Before that. \\textbf{Speed:} the item runs in linear time. It \\emph{also has more}. \\emph{One two} three.\n"
+        self.assertEqual(self.pick(doc, "Speed: the item runs in linear time."), "\\textbf{Speed:} the item runs in linear time.")
+        self.assertEqual(self.pick(doc, "Speed:} the item"), "\\textbf{Speed:} the item")
+        self.assertEqual(self.pick(doc, "two three."), "two} three.")  # 中间隔着别的字：不多取
+
+    def test_footnote_inside_a_sentence(self):
+        doc = "First one here. Second, this shows that wider layers help\\footnote{The note explains why this is so. A second one {follows} in it.} in practice. Third.\n"
+        self.assertEqual(self.pick(doc, "Second, this shows that wider layers help1 in practice."), doc[doc.index("Second,"):doc.index(" Third")])
+        self.assertEqual(self.pick(doc, "The note explains why this is so."), "The note explains why this is so.")
+
+    def test_parallel_sentences_are_told_apart(self):
+        """同一段里几句话只差一个字：不能一律记到第一句上。"""
+        for names in (["one", "two", "three"], ["1", "2", "3"], ["A", "B", "C"]):
+            for sep in (" ", "\n"):
+                said = ["When $\\alpha = 1$ holds in setting %s, the bound $\\frac{a}{b}$ is tight up to constants." % n for n in names]
+                for k, n in enumerate(names):
+                    got = self.pick(sep.join(said) + "\n", "When α = 1 holds in setting %s, the bound ab is tight up to constants." % n, k + 1 if sep == "\n" else 1)
+                    self.assertEqual(got, said[k])
+
+    def test_sentences_differing_only_in_formulas_are_not_guessed(self):
+        doc = "The value of $\\alpha$ is the same as that of the baseline. The value of $\\beta$ is the same as that of the baseline.\n"
+        self.assertIn("beta", self.pick(doc, "The value of β is the same as that of the baseline."))
+        self.assertIn("alpha", self.pick(doc, "The value of 𝛼 is the same as that of the baseline."))
+        loc = anc.find_selection(doc, "The value of γ is the same as that of the baseline.", [1])
+        self.assertEqual((loc.status, loc.reason, len(loc.candidates)), ("needs_confirm", "ambiguous_selection", 2))
+
 
 class AroundFormulaTest(unittest.TestCase):
     SRC = "Intro. The loss is defined as\n\\begin{equation}\n L = x\n\\end{equation}\nwhere $x$ is the given value. More.\n"

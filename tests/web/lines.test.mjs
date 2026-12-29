@@ -198,3 +198,28 @@ test("引文里的上下标：按字号和高低还原，对不上或有歧义�
   assert.equal(raised("Another line", lines), "Another line");
   assert.equal(seen(raised("rate of 10−3 〔公式〕", lines)), "rate of 10^−^3 〔公式〕");
 });
+
+test("根号、求和号的文字框比字形高出一截，仍归到它所在的那一行", () => {
+  const sum = { x0: 200, y0: 105, x1: 210, y1: 115, text: "∑" }, root = { x0: 260, y0: 117, x1: 268, y1: 127, text: "√" };
+  const lines = groupLines([row("Three cases are listed. When", 100), row("we have", 112, 72, 195), sum, row("equal to one and the bound", 112, 213, 372), row("which is at most", 124, 72, 255), root, row("n it is tight.", 124, 270, 372)], 612);
+  assert.deepEqual(lines.map((l) => l.text), ["Three cases are listed. When", "we have ∑ equal to one and the bound", "which is at most √ n it is tight."]);
+});
+
+test("缩写后面跟罗马数字、字母编号时不断句；大写字母是符号时照常断句", () => {
+  const cut = (t) => sentenceEnds(t).length;
+  assert.equal(cut("The protocol is given in Sec. II and in App. B of the paper."), 1);
+  assert.equal(cut("See the results (Tab. IV). They agree with Ref. [3] in part."), 2);
+  assert.equal(cut("Let f be Lipschitz with constant L. Then the bound holds."), 2);
+  assert.equal(cut("The method of J. Doe is used."), 1);
+  assert.equal(cut("Is it faster? No. In fact it is slower."), 3);
+});
+
+test("行末的连字符：单词本来就有的保留，排版时断开的去掉", () => {
+  assert.equal(pick([row("We beat the state-of-", 100), row("the-art baseline here.", 112)], 0), "We beat the state-of-the-art baseline here.");
+  assert.equal(pick([row("We tune hyper-", 100), row("parameters by hand. The hyper-parameters matter.", 112)], 0), "We tune hyper-parameters by hand.");
+  assert.equal(pick([row("We tune hyper-", 100), row("parameters by hand.", 112)], 0), "We tune hyperparameters by hand.");
+});
+
+test("折行恰好以破折号开头：不是列表", () => {
+  assert.equal(pick([row("In this part we discuss some more", 100), row("— briefly — the limits of the work.", 112)], 0), "In this part we discuss some more — briefly — the limits of the work.");
+});

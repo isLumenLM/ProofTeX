@@ -74,7 +74,7 @@ def comments_text(p, command: str, busy: dict | None = None) -> str:
     last = p.latest_build(ok_only=False)
     if last is not None and last["status"] == "failed":
         errs = json.loads(last["issues"] or "{}").get("errors", [])
-        parts.append("稿件目前编译失败：" + ("；".join(f"{e['file']} 第 {e['line']} 行 {e['message']}" for e in errs) or "原因见 build 命令的输出"))
+        parts.append("稿件目前编译失败：" + ("；".join((f"{e['file']} 第 {e['line']} 行 " if e["file"] else "") + e["message"] for e in errs) or "原因见 build 命令的输出"))
     if busy:
         parts.append(f"{busy['agent']} 正在修改稿件，领取了：{'、'.join(busy['ids']) or '（没有批注）'}。等它交回后，别的 AI 才能改稿；只回复不受影响。")
     parts.append(f"\n## 等你处理的批注（{len(todo)} 条）\n" if todo else "\n没有等你处理的批注。")

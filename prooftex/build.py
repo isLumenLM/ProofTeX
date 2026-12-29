@@ -123,7 +123,7 @@ def _decode(out: bytes) -> str:
     return out.decode("utf-8", "replace")
 
 
-_ERR = re.compile(r"^(?:\./)?([^\s:][^:\n]*\.\w+):(\d+): (.+)$", re.M)
+_ERR = re.compile(r"^(?:\./)?((?:[A-Za-z]:(?=[\\/]))?[^\s:][^:\n]*\.\w+):(\d+): (.+)$", re.M)
 _UNDEF = re.compile(r"(Citation|Reference) [`']([^']+)' (?:on page \S+ )?undefined")
 
 
@@ -137,13 +137,77 @@ def parse_errors(output: str) -> list[dict]:
             msg += rest
         if f.endswith(".tlu"):  # TeX Live 启动脚本自己的报错，与稿件无关
             continue
-        e = {"file": f.replace("\\", "/"), "line": int(ln), "message": msg.strip()}
+        if more := re.match(r"(?:\n\([\w.-]+\) {2,}.*)+", text[m.end():]):  # 宏包的报错分成几行写，每行前面带着宏包名
+            msg += " " + " ".join(re.sub(r"^\([\w.-]+\)\s+", "", x) for x in more[0].strip().split("\n"))
+        e = {"file": f.replace("\\", "/"), "line": int(ln), "message": " ".join(msg.split())}
         near = re.search(rf"^l\.{ln} (.*)$", text[m.end():m.end() + 600], re.M)
         if near and near[1].strip():
             e["near"] = near[1].strip()  # 出错处之前的源码
         if e not in out:
             out.append(e)
     return out[:5]
+
+
+def find_errors(output: str, root: Path, main: str, sources: list[str]) -> list[dict]:
+    """编译为什么失败：[{file, line, message, near?}]。除了 TeX 自己标明行号的，还认下面这些，能找到在源码哪里的就补上位置，找不到的 file、line 为空：
+    大括号一直没有合上、漏了 \\end{document}、文献库格式不对、PDF 正被别的软件占用、缺少程序。"""
+    text = output.replace("\r\n", "\n")
+    nowhere = lambda message: {"file": None, "line": None, "message": message}
+    if m := re.search(r"I can't write on file `([^']+)'|Unable to open \"([^\"]+\.pdf)\"", text):
+        return [nowhere(f"I can't write on file `{(m[1] or m[2]).split('/')[-1]}'.")]
+    read = lambda f: (root / f).read_bytes().decode("utf-8", errors="replace").replace("\r\n", "\n")
+
+    def spot(rx: str) -> dict:
+        """源码中唯一符合 rx 的地方。"""
+        hits = []
+        for f in sources:
+            if f.endswith((".tex", ".sty", ".cls")) and (root / f).is_file():
+                s = read(f)
+                hits += [(f, s, m) for m in re.finditer(rx, s) if not re.search(r"(?<!\\)%", s[s.rfind("\n", 0, m.start()) + 1:m.start()])]
+        if len(hits) != 1:
+            return {}
+        f, s, m = hits[0]
+        return {"file": f, "line": s.count("\n", 0, m.start()) + 1, "near": s[s.rfind("\n", 0, m.start()) + 1:m.end(m.re.groups and 1)].split("\n")[0].strip()}
+
+    def opened(m: re.Match) -> dict:
+        """一直没有合上的大括号从哪里开始。TeX 只说读到了文件末尾，并引出参数开头的几个词。"""
+        arg = re.findall(r"^Runaway (?:argument|definition|text)\?\n(.+)$", text[:m.start()], re.M)
+        words = re.sub(r"\\(?:ETC\.|par\b.*)$", "", arg[-1]).lstrip("{").split()[:6] if arg else []  # TeX 把空白都折成了一个空格
+        said = "".join(re.escape(w) + (r"\s*" if re.match(r"\\[A-Za-z]+$", w) else r"\s+") for w in words)  # 命令后面的空格是 TeX 添的
+        return spot("(" + re.escape(m[1]) + r")\s*(?:\[[^\]]*\])?\s*\{\s*" + said.removesuffix(r"\s+")) if words else {}
+
+    ended = re.search(r"File ended while scanning use of (\\\S+?) ?\.", text)
+    if errs := parse_errors(output):
+        if m := re.search(r'The font "([^"]+)" cannot be found', errs[0]["message"]):  # TeX 到 \begin{document} 才发现，要改的是设字体的那一行
+            errs[0].update(spot(re.escape(m[1])))
+        if ended and ended[0] in errs[0]["message"]:  # 在 \\input 进来的文件里没合上时，TeX 报的是外层引入它的那一行
+            errs[0].update(opened(ended))
+        for e in errs:
+            if re.match(r"[A-Za-z]:|/", e["file"] or ""):  # 错在 TeX 自带的宏包里：要改的是稿件里用到它的地方
+                name = re.escape(Path(e["file"]).stem)
+                e.update({"file": None, "line": None} | spot(r"\\(?:usepackage|RequirePackage|documentclass|LoadClass)\s*(?:\[[^\]]*\])?\s*\{[^}]*(?<![\w-])" + name + r"(?![\w-])[^}]*\}"))
+        return errs
+    if ended:
+        return [nowhere(ended[0]) | opened(ended)]
+    if re.search(r"^! Emergency stop\.\n<\*>", text, re.M):
+        s = read(main) if (root / main).is_file() else ""
+        e = nowhere("Emergency stop: no legal \\end found.")
+        if not re.search(r"^[^%\n]*\\end\s*\{document\}", s, re.M):
+            e.update(file=main, line=max(1, s.rstrip().count("\n") + 1), message="Missing \\end{document}.")
+        return [e]
+    out = []
+    bib = lambda name: next((f for f in sources if f == name or f.endswith("/" + name)), name)
+    for m in re.finditer(r"^(.+?)---line (\d+) of file (\S.*?)$", text, re.M):  # BibTeX
+        out.append({"file": bib(m[3].strip()), "line": int(m[2]), "message": m[1].strip()})
+    for m in re.finditer(r"^ERROR - (?:BibTeX subsystem: .+?, line (\d+), )?(.+)$", text, re.M):  # biber
+        name = re.findall(r"Found BibTeX data source '([^']+)'", text[:m.start()])
+        out.append({"file": bib(name[-1]), "line": int(m[1]), "message": m[2].strip()} if m[1] and name else nowhere(m[2].strip()))
+    if out:
+        return [e for k, e in enumerate(out) if e not in out[:k]][:5]
+    for rx in (r"^! (.+)$", r"(Could not find file '[^']+')", r"^(找不到可执行文件：.+|运行超时.+)$", r"(could not find the script engine '[^']+')"):
+        if m := re.search(rx, text, re.M):
+            return [nowhere(m[1].strip())]
+    return []
 
 
 _TOC = re.compile(r"\\contentsline\s*\{(part|chapter|(?:sub){0,2}section)\}\s*\{|\\@input\s*\{([^{}]+)\}")

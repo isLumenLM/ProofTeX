@@ -10,6 +10,7 @@ from __future__ import annotations
 import bisect
 import difflib
 import re
+import unicodedata
 from dataclasses import dataclass, field
 
 CONTEXT_CHARS = 60
@@ -103,6 +104,205 @@ FORMULA = "〔公式〕"  # 选中的句子中间隔着独立公式时的占位�
 _DISPLAY = re.compile(r"[\s,.:;]*(?:\\begin\s*\{([^}]*)\}.*?\\end\s*\{\1\}|\\\[.*?\\\]|\$\$.*?\$\$)", re.S)
 
 
+# 源码里的各种成分：公式、引用一类整体不看内容的命令、普通命令（连同左花括号）、注释、单词、其余符号
+_TOKEN = re.compile(r"""
+    (?P<math>\$\$.*?\$\$ | \$(?:\\.|[^$\\])*\$ | \\\(.*?\\\))
+  | (?P<whole>\\(?:[A-Za-z]*(?:cite|ref|Ref)[A-Za-z]*|url|label)\*?(?:\s*\[[^\]]*\])*\s*\{[^{}]*\})
+  | (?P<stop>\\(?:begin|end|item|par|(?:sub)*section|paragraph|chapter|caption)\b | \n[ \t]*\r?\n)
+  | (?P<macro>\\[A-Za-z]+\*?(?:\{\})?)
+  | (?P<space>[\s~] | \\[ ,;:!/\\] | (?<!\\)%[^\n]*)
+  | (?P<word>[A-Za-zÀ-ÿ0-9]+ | [㐀-鿿])
+  | (?P<mark>\\?.)
+""", re.S | re.X)
+_FOOTNOTE = re.compile(r"\\(?:footnote|thanks)\s*(?:\[[^\]]*\])?\{")
+_FULL_STOP = ".!?。！？；"
+
+
+def _tokens(s: str, base: int) -> list[tuple[str, int, int]]:
+    return [(m.lastgroup, base + m.start(), base + m.end()) for m in _TOKEN.finditer(s)]
+
+
+def _paragraph(content: str, cs: int, ce: int) -> tuple[int, int]:
+    """cs 到 ce 所在的一段：前后以空行为界。"""
+    before = [m.end() for m in re.finditer(r"\n[ \t]*\r?\n", content[:cs])]
+    after = re.search(r"\n[ \t]*\r?\n", content[ce:])
+    return before[-1] if before else 0, ce + after.start() if after else len(content)
+
+
+def _words(s: str) -> list[str]:
+    return re.findall(r"[A-Za-zÀ-ÿ0-9]+|[㐀-鿿]", s)
+
+
+def _finish(content: str, cs: int, ce: int, head: str, tail: str) -> tuple[int, int]:
+    """选中的文字首尾若是公式、引用，对不上源码的字，范围会少一截：把它们补进来。
+    head、tail 为选中文字里没有对上的开头和结尾。"""
+    lo, hi = _paragraph(content, cs, ce)
+    toks = _tokens(content[lo:hi], lo)
+    for kind, a, b in toks:  # 起止点落在公式、引用中间：取整个
+        if kind in ("math", "whole"):
+            if a < cs < b < ce:
+                cs = a
+            if cs < a < ce < b:
+                ce = b
+    head, tail = head.strip(), tail.strip()
+
+    def reach(seq, rest: str, edge: str) -> tuple[int, int] | None:
+        """沿 seq 走过公式、引用和 rest 里有的字，直到句子的边界；返回最后一处算数的成分。"""
+        words, marks, got = _words(rest), set(re.sub(r"[\w\s]", "", rest)), None
+        symbols = bool(re.sub(r"[\s" + re.escape(_FULL_STOP) + "]", "", rest))
+        for kind, a, b in seq:
+            t = content[a:b]
+            if kind == "stop":
+                break
+            if kind in ("space",) or t in "{}":
+                continue
+            if kind == "word":
+                if t not in words:
+                    break
+                words.remove(t)
+            elif kind in ("math", "whole", "macro"):
+                if not symbols:
+                    break
+                if kind == "macro":
+                    continue
+            elif t.lstrip("\\") not in marks:
+                break
+            elif t in _FULL_STOP:
+                return (a, b) if edge == "end" else got
+            got = (a, b)
+        return got
+
+    if tail and (g := reach([t for t in toks if t[1] >= ce], tail, "end")):
+        ce = g[1]
+    if head and (g := reach([t for t in reversed(toks) if t[2] <= cs], head, "start")):
+        cs = g[0]
+    return _balance(content, cs, ce, lo, hi)
+
+
+def _balance(content: str, cs: int, ce: int, lo: int, hi: int) -> tuple[int, int]:
+    """范围里多出一个花括号（只取了 \\textbf{…} 的后半截）时，连同命令一起取；中间隔着别的字就不动。"""
+    depth, need = 0, 0
+    for m in re.finditer(r"\\.|[{}]", content[cs:ce], re.S):
+        depth += {"{": 1, "}": -1}.get(m.group(), 0)
+        need = min(need, depth)
+    for _ in range(-need):
+        m = re.search(r"\\[A-Za-z]+\*?\s*\{\s*$|(?<!\\)\{\s*$", content[lo:cs])
+        if not m:
+            break
+        cs = lo + m.start()
+    for _ in range(depth - need):
+        m = re.match(r"\s*\}", content[ce:hi])
+        if not m:
+            break
+        ce += m.end()
+    return cs, ce
+
+
+def _without_footnotes(norm: str, idx: list[int]) -> tuple[str, list[int]]:
+    """去掉脚注的内容：正文里的一句话，中间夹着脚注，也要能和源码对上。"""
+    keep, at = [], 0
+    for m in _FOOTNOTE.finditer(norm):
+        if m.start() < at:
+            continue
+        depth, k = 1, m.end()
+        while k < len(norm) and depth:
+            depth += {"{": 1, "}": -1}.get(norm[k], 0) if norm[k - 1] != "\\" else 0
+            k += 1
+        keep += range(at, m.start())
+        at = k
+    if not at:
+        return norm, idx
+    keep += range(at, len(norm))
+    return "".join(norm[i] for i in keep), [idx[i] for i in keep] + [idx[-1]]
+
+
+def _last_before(s, part, end: int) -> int:
+    n = len(part)
+    return next((k for k in range(end - n, -1, -1) if s[k:k + n] == part), -1)
+
+
+def _align(s, sel, least: int) -> list[tuple[int, int, int]]:
+    """s 中和 sel 对得上的各块 (s 中的位置, sel 中的位置, 长度)。前面有好几处一样的字时取离得最近的，免得带上前一句。"""
+    blocks = [tuple(b) for b in difflib.SequenceMatcher(None, s, sel, autojunk=False).get_matching_blocks() if b.size >= least]
+    if not blocks:
+        return []
+    k = max(range(len(blocks)), key=lambda i: blocks[i][2])
+    for i in range(k - 1, -1, -1):
+        a, b, n = blocks[i]
+        near = s.rfind(sel[b:b + n], 0, blocks[i + 1][0]) if isinstance(s, str) else _last_before(s, sel[b:b + n], blocks[i + 1][0])
+        blocks[i] = (max(a, near), b, n)
+    slack = 6 if least == 1 else 60  # 头尾零星对上的一小块，中间又隔着一大截：是别的句子里的
+    small = 1 if least == 1 else 6
+    while len(blocks) > 1 and blocks[0][2] <= small and blocks[1][0] - blocks[0][0] > blocks[1][1] - blocks[0][1] + slack:
+        blocks.pop(0)
+    while len(blocks) > 1 and blocks[-1][2] <= small and blocks[-1][0] - sum(blocks[-2][::2]) > blocks[-1][1] - sum(blocks[-2][1:]) + slack:
+        blocks.pop()
+    return blocks
+
+
+def _similar_places(s, sel, least: int, accept: float, limit: float) -> list[list[tuple[int, int, int]]]:
+    """s 中所有和 sel 相近的地方：同一段里常有几句只差一两个字的话，不能碰到第一句就算。"""
+    found, todo = [], [(0, len(s))]
+    while todo and len(found) < 24:
+        lo, hi = todo.pop()
+        if hi - lo < len(sel) * accept:
+            continue
+        blocks = _align(s[lo:hi], sel, least)
+        if not blocks or sum(b[2] for b in blocks) < len(sel) * accept:
+            continue
+        a, z = lo + blocks[0][0], lo + sum(blocks[-1][::2])
+        if z - a <= limit:
+            found.append([(p + lo, q, n) for p, q, n in blocks])
+        else:  # 跨了好几句：以最长的一块为界，两边分开再找
+            m = lo + max(blocks, key=lambda b: b[2])[0]
+            if lo < m < hi:
+                todo += [(lo, m), (m, hi)]
+            continue
+        todo += [(lo, a), (z, hi)]
+    return found
+
+
+def _greek(m: re.Match) -> str:
+    name = m.group(1).removeprefix("var")
+    try:
+        return unicodedata.lookup(f"GREEK {'CAPITAL' if name[0].isupper() else 'SMALL'} LETTER {name.upper().replace('LAMBDA', 'LAMDA')}")
+    except KeyError:
+        return m.group()
+
+
+def _visible(source: str) -> str:
+    """源码大致印出来的样子，只用来比较哪一句更像。"""
+    source = re.sub(r"\\([A-Za-z]{2,10})(?![A-Za-z])", _greek, source)
+    source = re.sub(r"\\(?:[A-Za-z]*(?:cite|ref|Ref)[A-Za-z]*|label)\*?(?:\[[^\]]*\])*\{[^{}]*\}|\\[A-Za-z]+\*?|\\(?=\W)", "", source)
+    return re.sub(r"[\s{}$_^~]+", "", source)
+
+
+def _find_similar(content: str, ws: int, we: int, norm: str, idx: list[int], sel: str) -> list[tuple[int, int, float]]:
+    """逐字对不上时，附近和选中文字最像的地方：[(起, 止, 对上的比例)]，最像的不止一处时都给出。"""
+    out = []
+    plain, pidx = _without_footnotes(norm, idx)
+    for s, at in [(norm, idx)] + ([(plain, pidx)] if plain != norm else []):
+        for bl in _similar_places(s, sel, 3, FUZZY_ACCEPT, len(sel) * 1.6 + 20):  # 匹配块过于分散时不接受
+            cs, ce = ws + at[bl[0][0]], ws + at[sum(bl[-1][::2]) - 1] + 1
+            out.append((*_finish(content, cs, ce, sel[:bl[0][1]], sel[sum(bl[-1][1:]):]), 0.9 * sum(b[2] for b in bl) / len(sel)))
+    # 公式很多的句子：只比公式以外的单词，次序和大部分单词都一样才算
+    want = [(m.group(), m.start(), m.end()) for m in re.finditer(r"[A-Za-zÀ-ÿ]{2,}\d*|[㐀-鿿]", sel)]
+    if len(want) >= 5:
+        toks = [t for t in _tokens(content[ws:we], ws) if t[0] == "word"]
+        for bl in _similar_places([content[a:b] for _, a, b in toks], [w[0] for w in want], 1, 0.8, len(want) * 1.4 + 6):
+            cs, ce = toks[bl[0][0]][1], toks[sum(bl[-1][::2]) - 1][2]
+            n = sum(b[2] for b in bl) / len(want)
+            out.append((*_finish(content, cs, ce, sel[:want[bl[0][1]][1]], sel[want[sum(bl[-1][1:]) - 1][2]:]), 0.8 * n))
+    said = re.sub(r"\s+", "", unicodedata.normalize("NFKC", sel))
+    score = {p: round(difflib.SequenceMatcher(None, _visible(content[p[0]:p[1]]), said, autojunk=False).ratio(), 4) for p in out}
+    top = max(score.values(), default=0)
+    best: list = []
+    for p in sorted((p for p in out if score[p] == top), key=lambda p: -p[2]):
+        if all(p[1] <= q[0] or p[0] >= q[1] for q in best):
+            best.append(p)
+    return best
+
+
 def _find_around_formula(content: str, selected: str, candidate_lines: list[int], window: int) -> Located | None:
     """公式前后的文字各自定位，取从头到尾的一段；句子止于公式时包含那个公式。"""
     parts = [p for p in selected.split(FORMULA) if p.strip()]
@@ -150,7 +350,7 @@ def find_selection(content: str, selected: str, candidate_lines: list[int], wind
             loc = Located("needs_confirm", 0.4, reason="ambiguous_selection")
             loc.candidates = [_cand(text, a, b, "exact") for a, b in hits]
             return loc
-        return text.located(*hits[0], confidence=1.0, reason="exact")
+        return text.located(*_balance(content, *hits[0], *_paragraph(content, *hits[0])), confidence=1.0, reason="exact")
 
     # 忽略全部空白再精确匹配：PDF 文本层复制出的文字常丢失或多出空格
     compact = re.sub(r"\s+", "", sel)
@@ -166,19 +366,18 @@ def find_selection(content: str, selected: str, candidate_lines: list[int], wind
                 chits.append((cs, ce))
             start = k + 1
         if len(chits) == 1:
-            return text.located(*chits[0], confidence=0.95, reason="exact_ignoring_spaces")
+            return text.located(*_balance(content, *chits[0], *_paragraph(content, *chits[0])), confidence=0.95, reason="exact_ignoring_spaces")
 
     # 模糊匹配：PDF 文字与源码常因宏、引用编号、连字符不同而无法逐字对应
-    sm = difflib.SequenceMatcher(None, norm, sel, autojunk=False)
-    blocks = [b for b in sm.get_matching_blocks() if b.size >= 3]
-    matched = sum(b.size for b in blocks)
-    ratio = matched / max(1, len(sel))
-    if blocks and ratio >= FUZZY_ACCEPT:
-        cs = ws + idx[blocks[0].a]
-        ce = ws + idx[blocks[-1].a + blocks[-1].size - 1] + 1
-        span_len = len(normalize(content[cs:ce]))
-        if span_len <= len(sel) * 1.6 + 20:  # 匹配块过于分散时不接受
-            return text.located(cs, ce, confidence=round(0.9 * ratio, 3), reason="fuzzy")
+    near = _find_similar(content, ws, we, norm, idx, sel)
+    if near:
+        away = lambda p: abs(text.line_of(p[0]) - candidate_lines[0])
+        near.sort(key=away)
+        if len(near) > 1 and away(near[0]) == away(near[1]):
+            loc = Located("needs_confirm", 0.4, reason="ambiguous_selection")
+            loc.candidates = [_cand(text, a, b, "fuzzy") for a, b, _ in near]
+            return loc
+        return text.located(near[0][0], near[0][1], confidence=round(near[0][2], 3), reason="fuzzy")
     loc = Located("needs_confirm", 0.2, reason="selection_not_found_near_synctex_lines")
     loc.line_start = loc.line_end = candidate_lines[0]
     return loc

@@ -144,7 +144,7 @@ class Project:
         out = self.root / cfg.out_dir
         pdf, syn = out / f"{cfg.stem}.pdf", out / f"{cfg.stem}.synctex.gz"
         ok = code == 0 and pdf.is_file() and syn.is_file()  # 不比较修改时间：远程编译时两边时钟可能不同步
-        issues = {"errors": [] if ok else bld.parse_errors(output), "undefined": [], "source": self.source_digest(before)}
+        issues = {"errors": [] if ok else bld.find_errors(output, self.root, cfg.main, sorted(before)), "undefined": [], "source": self.source_digest(before)}
         if ok and (out / f"{cfg.stem}.log").is_file():
             log = (out / f"{cfg.stem}.log").read_bytes().decode("utf-8", errors="replace")
             issues["undefined"] = bld.parse_undefined(log)

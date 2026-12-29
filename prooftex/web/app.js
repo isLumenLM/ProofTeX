@@ -367,10 +367,10 @@ function renderToolbar() {
   setBar("build-warning", failed);
   if (failed) {
     const e = last.errors?.[0];
-    $("build-warning-text").textContent = `编译失败${e ? `：${e.file} 第 ${e.line} 行，${plainly(e.message, e.near) || e.message.replace(/[.\s]+$/, "")}` : ""}。${shown ? "下面仍是上一次成功的结果。" : ""}`;
+    $("build-warning-text").textContent = `编译失败${e ? `：${e.file ? `${e.file} 第 ${e.line} 行，` : ""}${plainly(e.message, e.near) || e.message.replace(/[.\s]+$/, "")}` : "，没认出是什么原因，可以看编译日志"}。${shown ? "下面仍是上一次成功的结果。" : ""}`;
     $("build-warning-text").title = e?.message || "";
     $("build-log").textContent = last.log_tail || "";
-    $("build-fix").hidden = !e || aiRunning() || !/^(?![A-Za-z]:|[\\/]|\.\.).+\.(tex|bib|sty|cls|tikz)$/i.test(e.file);
+    $("build-fix").hidden = !e?.file || aiRunning() || !/^(?![A-Za-z]:|[\\/]|\.\.).+\.(tex|bib|sty|cls|tikz)$/i.test(e.file);
   }
   const undef = (!failed && last?.undefined) || [];
   setBar("undef-warning", undef.length);
@@ -2313,7 +2313,7 @@ function showEditor(source, note = "") {
 /** 编译失败：把出错的那几行打开，在这里改；TeX 停下的那个词先选中。 */
 async function fixError() {
   const e = ui.state.last_build?.errors?.[0], v = $("viewer"), pop = $("editor");
-  if (!e || !pop.hidden) return;
+  if (!e?.file || !pop.hidden) return;
   const { source } = await api("/api/source/locate", { near: { file: e.file, line: e.line } });
   if (ui.draft && !writing()) closeComposer();
   const said = plainly(e.message, e.near), where = source.line_end > source.line_start ? `第 ${e.line} 行：` : "";

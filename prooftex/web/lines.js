@@ -90,6 +90,8 @@ function spansCentre(all, c, pageWidth) {
   return over > sum * 0.6;
 }
 
+const HANGING = /^[\s√∑∏∐∫∬∭∮⋂⋃⋁⋀⨁⨂⨀⨄⨆(){}[\]|∥⌊⌋⌈⌉⟨⟩]+$/; // TeX 数学扩展字体里的大符号
+
 /** items：[{ x0, y0, x1, y1, text }]（PDF 坐标）。返回按阅读次序排列的行：{ x0, y0, x1, y1, h, col, left, parts, text, map }，
  *  parts 为各片段在 items 中的下标，map[i] 为 text 第 i 个字符的来源 [下标, 偏移]（补上的空格为 null）。 */
 export function groupLines(items, pageWidth) {
@@ -104,13 +106,15 @@ export function groupLines(items, pageWidth) {
     : gutter(all, c) && sum((r) => r.x1 <= c + 2) > total * 0.15 && sum((r) => r.x0 < c - 12 && r.x1 > c + 12) < total * 0.3 && !spansCentre(all, c, pageWidth);
   const side = (r) => (!two ? 0 : r.x1 <= c + 4 ? 1 : r.x0 >= c - 4 ? 2 : 0);
   const lines = [];
-  // 先用正常大小的字搭出各行，上下标、标点等小碎片再归进去
-  const small = (r) => r.h < body * 0.82 && r.text.trim().length <= 8;
-  for (const r of [...all.filter((x) => !small(x)).sort((a, b) => mid(a) - mid(b)), ...all.filter(small)]) {
+  // 先用正常大小的字搭出各行；根号、求和号，以及上下标、标点等小碎片再归进去
+  const small = (r) => r.h < body * 0.82 && r.text.trim().length <= 8, big = (r) => !small(r) && HANGING.test(r.text);
+  for (const r of [...all.filter((x) => !small(x) && !big(x)).sort((a, b) => mid(a) - mid(b)), ...all.filter(big), ...all.filter(small)]) {
     const s = side(r);
     let best = null;
     for (const l of lines) {
-      const o = overlap(l, r) / Math.min(l.h, r.h), gap = Math.max(l.x0, r.x0) - Math.min(l.x1, r.x1);
+      let o = overlap(l, r) / Math.min(l.h, r.h);
+      if (big(r)) o = Math.max(o, overlap(l, { y0: r.y0 + r.h * 0.8, y1: r.y1 + r.h * 0.8 }) / Math.min(l.h, r.h)); // 字形挂在基线下面，文字框却在上面
+      const gap = Math.max(l.x0, r.x0) - Math.min(l.x1, r.x1);
       if (o > 0.5 && (!two || l.col === s || (gap < 6 && (!l.col || !s))) && gap < pageWidth / 3 && (!best || o > best.o)) best = { l, o };
     }
     if (best) {
@@ -249,7 +253,8 @@ export function linkLines(lines, skip = () => false) {
       if (gap > l.gap && open && !lower && lines.slice(j).filter((m) => m.page === l.page).length <= 2) { far = true; continue; } // 页脚
       if (gap > l.gap) return open && lower && !top && gap < l.h * 4 ? { to: j, over } : end;
       if (open && lower) return { to: j, over };
-      if (BULLET.test(n.text) || (NUMBER.test(n.text) && (dx < -tol || (item(l) && Math.abs(dx) <= tol)))) return end;
+      const dash = open && /^\s*[–—]/.test(n.text) && Math.abs(dx) <= tol && !item(l) && !endsShort(l, n, Math.max(n.x1, near ? near.x1 : 0)); // 破折号恰好排在行首，不是列表
+      if ((BULLET.test(n.text) && !dash) || (NUMBER.test(n.text) && (dx < -tol || (item(l) && Math.abs(dx) <= tol)))) return end;
       const right = Math.max(n.x1, near ? near.x1 : 0);
       const short = endsShort(l, n, right);
       if (short && open) return end;
@@ -262,7 +267,9 @@ export function linkLines(lines, skip = () => false) {
 }
 
 const ABBR = /(?:^|[\s(\[~])(?:[Ee]\.g|[Ii]\.e|[Cc]f|vs|al|resp|approx|Dr|Prof|Mr|Mrs|Ms|St|eds?|[A-Z])\.$/;
-const LABEL = /(?:^|[\s(\[~])(?:Figs?|Eqs?|Secs?|Tabs?|Refs?|Defs?|Thm|Lem|Prop|Cor|Alg|Chap|App|Nos?|vol|pp?)\.$/i; // 后面跟编号时才是缩写
+const STARTER = /^(?:The|Then|This|These|Those|That|There|Thus|Therefore|To|We|When|Where|While|With|It|Its|In|If|Is|For|From|Since|So|Such|Hence|Here|However|Moreover|Furthermore|Finally|Note|Let|Our|On|As|At|An|And|By|But|Both|Each|All|Although|Because|Given|Suppose|Assume|Consider)\s/; // “constant L. Then …”：前面的大写字母是符号，不是人名缩写
+const LABEL = /(?:^|[\s(\[~])(?:Figs?|Eqs?|Secs?|Sects?|Tabs?|Refs?|Defs?|Thms?|Lem|Prop|Cor|Algs?|Chap|Ch|App|Nos?|vol|pp?)\.$/i; // 后面跟编号时才是缩写
+const PART = /(?:^|[\s(\[~])(?:Figs?|Secs?|Sects?|Tabs?|Chap|Ch|App|Algs?)\.$/, ROMAN = /^(?:[IVXLC]+|[A-Z])(?![A-Za-z])/; // Sec. II、App. B
 
 /** 一段文字中各句的结束位置（不含）。句末标点后面的引号、括号和引用编号算在这一句里。 */
 export function sentenceEnds(text) {
@@ -272,7 +279,7 @@ export function sentenceEnds(text) {
     const end = m.index + m[0].length, rest = text.slice(end).trimStart();
     if (/^\./.test(m[0])) {
       const head = text.slice(Math.max(0, m.index - 12), m.index + 1);
-      if (ABBR.test(head) || (LABEL.test(head) && /^[(\d]/.test(rest))) continue;
+      if ((ABBR.test(head) && !(/[\s(\[~][A-Z]\.$/.test(head) && STARTER.test(rest))) || (LABEL.test(head) && /^[([\d]/.test(rest)) || (PART.test(head) && ROMAN.test(rest))) continue;
       if (/^[a-z,;:]/.test(rest)) continue; // 后面接小写字母：不是句末
     }
     ends.push(end);
@@ -293,6 +300,14 @@ export function runOf(links, i) {
   return run;
 }
 
+/** 行末的连字符是单词本来就有的（state-of-the-art），还是排版时断开的。TeX 不在已有连字符的单词里另外断开；其余的看别处有没有连着写。 */
+function compound(text, next, lines) {
+  const a = /[A-Za-z][A-Za-z-]*-$/.exec(text)[0], b = /^[a-z][A-Za-z-]*/.exec(next)[0];
+  if (/[A-Za-z]-./.test(a) || /-[A-Za-z]/.test(b)) return true;
+  const whole = new RegExp(`(?<![A-Za-z-])${a}${b}(?![A-Za-z])`, "i");
+  return lines.some((l) => l.text.includes("-") && whole.test(l.text));
+}
+
 /** 把一段的各行连成文字。src[i] 为第 i 个字符的来源 [行, 偏移]，from 为各行在文字中的起点。 */
 function joinLines(lines, run, links) {
   let text = "";
@@ -300,10 +315,10 @@ function joinLines(lines, run, links) {
   const space = () => { if (text && !/\s$/.test(text)) { text += " "; src.push(null); } };
   for (const n of run) {
     const t = lines[n].text;
-    if (/[A-Za-z]-$/.test(text) && /^[a-z]/.test(t)) { text = text.slice(0, -1); src.pop(); } // 行末断开的单词
+    if (/[A-Za-z]-$/.test(text) && /^[a-z]/.test(t)) { if (!compound(text, t, lines)) { text = text.slice(0, -1); src.pop(); } } // 行末断开的单词
     else if (!(/[㐀-鿿，。；：、（）]$/.test(text) && /^[㐀-鿿，。；：、（）]/.test(t))) space();
     from.set(n, text.length);
-    const label = (n === run[0] || item(lines[n])) && BULLET.exec(t)?.[0].length || 0; // 列表符号不是源码里的文字
+    const label = n === run[0] && BULLET.exec(t)?.[0].length || 0; // 列表符号不是源码里的文字
     for (let k = label; k < t.length; k++) { text += t[k]; src.push([n, k]); }
     if (links[n].over.length) {
       space();
@@ -386,7 +401,7 @@ export function paragraphs(lines, kind = () => false, links = linkLines(lines, k
         if (run.length === 1 && n.x1 < l.x1 - l.h * 3 && Math.abs((n.x0 + n.x1) / 2 - (l.x0 + l.x1) / 2) > l.h && Math.abs(n.x0 - l.x0) > l.h) break;
         run.push(j);
       }
-      return push(run, clean(run.map((n) => lines[n].text).join(" ").replace(/([A-Za-z])- (?=[a-z])/g, "$1")));
+      return push(run, clean(run.map((n) => lines[n].text).join(" ").replace(/([A-Za-z-]+)- (?=([a-z][A-Za-z-]*))/g, (m, a, b) => (compound(`${a}-`, b, lines) ? `${a}-` : a))));
     }
     if (target.has(i)) return;
     const run = [i];
@@ -447,7 +462,7 @@ export function findSentence(lines, i, links, want) {
  *  返回 { text, spans: [{ line, from, to }] }，from、to 为该行 text 中的字符范围；公式各行带 formula: true。 */
 export function sentenceAt(lines, i, skip = () => false, links = linkLines(lines, skip), k = null) {
   const run = runOf(links, i), { text, src, from } = joinLines(lines, run, links);
-  const bullet = BULLET.exec(lines[i].text)?.[0].length || 0, size = lines[i].text.trimEnd().length - bullet;
+  const bullet = i === run[0] && BULLET.exec(lines[i].text)?.[0].length || 0, size = lines[i].text.trimEnd().length - bullet;
   const at = k === null ? 0 : Math.min(Math.max(k - bullet, 0), size - 1); // 指的是哪个字
   const a = from.get(i) + at, z = k === null ? a + size : a + 1;
   const ends = /^\s*\[[\w+-]{1,12}\]\s/.test(lines[run[0]].text) ? [text.length] : sentenceEnds(text); // 参考文献：整条

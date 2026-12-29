@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest import mock
 
 from prooftex import edit, handoff, prompt, vcs, versions
-from prooftex.build import parse_errors, parse_undefined
+from prooftex.build import find_errors, parse_errors, parse_undefined
 from prooftex.errors import ProofTeXError
 from prooftex.service import Project, find_headings
 from tests.helpers import TempProject
@@ -670,6 +670,42 @@ class ParseTest(unittest.TestCase):
               "LaTeX Warning: Reference `fig:x' on page 2 undefined on input line 9.\n"
         self.assertEqual(parse_undefined(log), [{"kind": "citation", "key": "smith2020"},
                                                 {"kind": "reference", "key": "fig:x"}])
+
+    def test_failures_without_a_line_number(self):
+        """TeX 没有给出行号的失败，也要说得出原因，能指到源码的就指到源码。"""
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "main.tex").write_text("\\documentclass{article}\n\\usepackage{amsmath, fontspec}\n\\setmainfont{No Such Font}\n\\begin{document}\nFine. \\textbf{It is very\n  good \\par and so on.\n"
+                                           "% \\textbf{It is very good\n\\end{document}\n", encoding="utf-8")
+            (root / "bib").mkdir()
+            (root / "bib/refs.bib").write_text("@article{a,\n title={T}\n year=2020}\n", encoding="utf-8")
+            find = lambda out, main="main.tex": find_errors(out, root, main, ["bib/refs.bib", "main.tex"])
+            ended = "! File ended while scanning use of \\textbf .\r\n<inserted text> \r\n"
+            self.assertEqual(find("Runaway argument?\r\n{It is very good \\par and so on. \\end {document} \r\n" + ended),
+                             [{"file": "main.tex", "line": 5, "message": "File ended while scanning use of \\textbf .", "near": "Fine. \\textbf"}])
+            self.assertEqual(find(ended)[0]["file"], None)
+            (root / "part.tex").write_text("One.\nWe \\emph{follow the rule.\n", encoding="utf-8")
+            inner = "Runaway argument?\n{follow the rule. \n./main.tex:5: File ended while scanning use of \\emph .\n<inserted text> \n"
+            self.assertEqual([(e["file"], e["line"]) for e in find_errors(inner, root, "main.tex", ["main.tex", "part.tex"])], [("part.tex", 2)])
+            locked = [{"file": None, "line": None, "message": "I can't write on file `main.pdf'."}]
+            self.assertEqual(find('xdvipdfmx:fatal: Unable to open "build/main.pdf".\n'), locked)
+            self.assertEqual(find("./main.tex:8: I can't write on file `main.pdf'.\n./main.tex:8: Emergency stop.\n"), locked)
+            self.assertEqual(find("I was expecting a `,' or a `}'---line 3 of file refs.bib\n")[0], {"file": "bib/refs.bib", "line": 3, "message": "I was expecting a `,' or a `}'"})
+            biber = "INFO - Found BibTeX data source 'bib/refs.bib'\nERROR - BibTeX subsystem: C:\\Temp\\x_58672.utf8, line 3, syntax error: found \"year\", expected end of entry\nINFO - ERRORS: 1\n"
+            self.assertEqual([(e["file"], e["line"]) for e in find(biber)], [("bib/refs.bib", 3)])
+            self.assertEqual(find("ERROR - Cannot find 'x.bib'!\n")[0], {"file": None, "line": None, "message": "Cannot find 'x.bib'!"})
+            font = "./main.tex:4: Package fontspec Error: \r\n(fontspec)                The font \"No Such Font\" cannot be found; this\r\n(fontspec)                may be a bug.\r\n\r\nl.4 \\begin\r\n"
+            self.assertEqual((find(font)[0]["line"], find(font)[0]["message"]), (3, 'Package fontspec Error: The font "No Such Font" cannot be found; this may be a bug.'))
+            engine = "d:/Program Files (x86)/texlive/fontspec/fontspec.sty:101: Fatal Package fontspec Error: The fontspec package requires either XeTeX or\r\n(fontspec)                      LuaTeX.\r\n"
+            self.assertEqual((find(engine)[0]["file"], find(engine)[0]["line"]), ("main.tex", 2))
+            self.assertIn("XeTeX or LuaTeX", find(engine)[0]["message"])
+            stop = "! Emergency stop.\n<*> main.tex\n"
+            self.assertEqual(find(stop)[0]["message"], "Emergency stop: no legal \\end found.")
+            (root / "short.tex").write_text("\\begin{document}\nText\n\n", encoding="utf-8")
+            self.assertEqual(find(stop, "short.tex"), [{"file": "short.tex", "line": 2, "message": "Missing \\end{document}."}])
+            self.assertEqual(find("运行超时（600s）")[0]["message"], "运行超时（600s）")
+            self.assertEqual(find("Latexmk: Errors, so I did not complete making targets\n"), [])
 
     def test_headings(self):
         src = "% \\section{no}\n\\section{A \\textbf{b}\\label{s}}\ntext\n\\subsection*{C}\n"

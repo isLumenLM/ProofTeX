@@ -14,6 +14,16 @@ test("常见的 TeX 报错说成白话，带上是哪个命令、哪个文件", 
   assert.equal(plainly("Double superscript."), "连着写了两个上标，用大括号分清楚");
 });
 
+test("没有行号的失败也说得出原因", () => {
+  assert.equal(plainly("Missing \\end{document}."), "稿件最后漏了 \\end{document}");
+  assert.equal(plainly("File ended while scanning use of \\textbf ."), "\\textbf 后面的大括号没有合上");
+  assert.equal(plainly("I can't write on file `main.pdf'."), "main.pdf 正被别的软件打开着，写不进去。关掉那个窗口再编译");
+  assert.match(plainly("I was expecting a `,' or a `}'"), /漏了逗号/);
+  assert.match(plainly('syntax error: at end of input, expected end of entry ("}" or ")")'), /大括号没有合上/);
+  assert.equal(plainly('Package fontspec Error: The font "Foo Sans" cannot be found; this may be'), "这台电脑上没有“Foo Sans”这个字体");
+  assert.match(plainly("找不到可执行文件：latexmk"), /找不到 latexmk/);
+});
+
 test("认不出的不乱说", () => {
   assert.equal(plainly("Package foo Error: Something nobody has seen."), "");
 });
