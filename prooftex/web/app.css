@@ -217,7 +217,8 @@ main { flex: 1; display: flex; min-height: 0; position: relative; }
 .leaving { position: absolute; inset: 0; z-index: 5; overflow: hidden; pointer-events: none; animation: dissolve .18s ease-out forwards; }
 .leaving .page { position: absolute; }
 #pages.arrive { animation: w-in .18s ease-out; }
-.page .textLayer { z-index: 2; mix-blend-mode: multiply; }
+/* 上面会变的变量都在这里截住：传下去的话，比例或栏宽一变，十几页上的每个字都要重算一遍 */
+.page .textLayer { z-index: 2; mix-blend-mode: multiply; --s: 1px; --note-w: 0; --left-w: 0; --side-w: 0; --total-scale-factor: var(--scale-factor); }
 .page .textLayer ::selection { background: rgba(255, 196, 20, .5); }
 .page .textLayer ::highlight(find) { color: transparent; }
 /* 整层与纸面正片叠底：文字保持黑色，不被底色冲淡 */

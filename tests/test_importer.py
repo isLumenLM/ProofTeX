@@ -14,7 +14,7 @@ from prooftex import cli, importer
 from prooftex.errors import ProofTeXError
 from prooftex.server import make_server
 from prooftex.service import Project
-from tests.helpers import FIXTURE, TempProject
+from tests.helpers import FIXTURE, TempProject, wipe
 
 DOC = "\\documentclass{article}\n\\begin{document}\nHello.\n\\end{document}\n"
 
@@ -28,7 +28,7 @@ class Tmp:
 
     def __exit__(self, *_):
         self._env.stop()
-        shutil.rmtree(self.dir, ignore_errors=True)
+        wipe(self.dir)
 
     def write(self, rel, text):
         f = self.dir / "paper" / rel

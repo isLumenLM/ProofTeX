@@ -3,12 +3,53 @@ from __future__ import annotations
 
 import os
 import shutil
+import sqlite3
+import stat
 import tempfile
 import time
+import weakref
 from pathlib import Path
 from unittest import mock
 
 FIXTURE = Path(__file__).parent / "fixtures" / "synthetic-v1"
+
+
+_opened: list[weakref.ref] = []
+_connect = sqlite3.connect
+
+
+class _Conn(sqlite3.Connection):
+    pass
+
+
+def _remember(*a, **k):
+    c = _connect(*a, **{"factory": _Conn, **k})
+    _opened.append(weakref.ref(c))
+    return c
+
+
+sqlite3.connect = _remember  # 用例常常不关数据库；清理时替它关上
+
+
+def wipe(folder) -> None:
+    """删掉测试用的文件夹。Windows 上 git 的文件是只读的，数据库没关也删不掉，都会一直留在临时文件夹里。"""
+    inside = str(folder)
+    for r in _opened[:]:
+        if (c := r()) is not None:
+            try:
+                if not c.execute("PRAGMA database_list").fetchone()[2].startswith(inside):
+                    continue
+                c.close()
+            except (sqlite3.Error, TypeError):
+                pass  # 已经关了，或是在别的线程里开的
+        _opened.remove(r)
+    for d, _, files in os.walk(folder):
+        for f in files:
+            try:
+                os.chmod(os.path.join(d, f), stat.S_IWRITE | stat.S_IREAD)
+            except OSError:
+                pass
+    shutil.rmtree(folder, ignore_errors=True)
 
 
 class TempProject:
@@ -26,7 +67,7 @@ class TempProject:
 
     def __exit__(self, *_):
         self._env.stop()
-        shutil.rmtree(self.tmp, ignore_errors=True)
+        wipe(self.tmp)
 
     def age_sources(self):
         """把源文件时间设为过去，模拟“编译开始前已保存”。"""

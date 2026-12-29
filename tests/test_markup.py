@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from tests.helpers import wipe
 from prooftex import markup, vcs, versions
 from prooftex.errors import ProofTeXError
 from prooftex.service import Project
@@ -93,7 +94,7 @@ class LineMapTest(unittest.TestCase):
 class RealMarkupTest(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="prooftex-rev-")).resolve()
-        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.addCleanup(wipe, self.tmp)
 
     def paper(self, head: str, body: str, engine: str):
         root = self.tmp / "我的 paper"
@@ -130,6 +131,18 @@ class RealMarkupTest(unittest.TestCase):
         c = p.add_comment_pdf(1, [first[0]], "x",
                               "This opening paragraph has inline math such as E = mc2 and αi ≤ β, and it goes on for long enough to fill more than two lines.")
         self.assertEqual((c["anchor"]["locate_status"], c["anchor"]["line_start"]), ("ok", 1))
+
+    def test_empty_bibliography_still_builds(self):
+        p = self.paper("\\documentclass{article}\n", "A first draft. No citation yet.\n", "xelatex")
+        main = p.root / "main.tex"
+        main.write_text(main.read_text(encoding="utf-8").replace("\\end{document}", "\\bibliographystyle{plain}\n\\bibliography{refs}\n\\end{document}"), encoding="utf-8")
+        (p.root / "refs.bib").write_text("@article{a, author={A. B.}, title={T}, journal={J}, year=2020}\n", encoding="utf-8")
+        self.f.write_text("A first draft. Still no citation.\n", encoding="utf-8")
+        b = p.build()
+        self.assertEqual(b["build"]["status"], "ok", b)
+        self.assertTrue(markup.make(p, b["build"]["id"], vcs.log(p.root)[0]["sha"], [])["view"])
+        self.f.write_text("Broken \\nosuch here.\n", encoding="utf-8")
+        self.assertEqual(p.build()["build"]["status"], "failed")  # 别的错照样算错
 
     BODY = ("We test all three datasets with care.\n\n"
             "This sentence stays \\emph{the same} here.\n\n"

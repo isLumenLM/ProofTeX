@@ -9,7 +9,7 @@ from pathlib import Path
 from prooftex.pdfinfo import page_sizes
 from prooftex.service import _block_places, find_objects
 from prooftex.synctex import SyncTeX, pieces
-from tests.helpers import FIXTURE
+from tests.helpers import FIXTURE, wipe
 
 
 class SyncTeXTest(unittest.TestCase):
@@ -44,7 +44,7 @@ class SyncTeXTest(unittest.TestCase):
     def test_inputs_are_found_by_their_longest_real_tail(self):
         """先看开头一段在不在稿件目录里，只是为了少问磁盘：结果和逐个去问一样。"""
         tmp = Path(tempfile.mkdtemp()).resolve()
-        self.addCleanup(shutil.rmtree, tmp, True)
+        self.addCleanup(wipe, tmp)
         root = tmp / "paper"
         for rel in ("main.tex", "sections/intro.tex", "sections/sections/deep.tex", "图表/表 1.tex", "build/main.tex", "build/x.aux", "style.sty"):
             f = root / rel
@@ -108,7 +108,7 @@ class FormulaBoxTest(unittest.TestCase):
         """换页时正好读到公式：页眉、页脚和整页外框不能算进公式里。"""
         eqs = ["\\begin{align}\na_{%d} &= b, \\\\\nd &= e, \\\\\ng &= h.\n\\end{align}", "\\begin{equation}\nx_{%d} = \\frac{a}{b}\n\\end{equation}", "\\[ y_{%d} = z \\]", "$$ u_{%d} = v $$", "\\[\nw_{%d} = 1\n\\]"]
         tmp = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, tmp, True)
+        self.addCleanup(wipe, tmp)
 
         def boxes(job):
             layout, shift = job
@@ -139,7 +139,7 @@ class FormulaBoxTest(unittest.TestCase):
         """双栏稿首页有跨栏的标题、中间有跨栏的宽图：换页时读到的公式不能占满整页，也不能多出别处的碎块。"""
         eqs = ["\\begin{align}\na_{%d} &= b, \\\\\nd &= e.\n\\end{align}", "\\begin{equation}\nx_{%d} = \\frac{a}{b}\n\\end{equation}", "\\[ y_{%d} = z \\]"]
         tmp = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, tmp, True)
+        self.addCleanup(wipe, tmp)
 
         def boxes(job):
             engine, shift = job
@@ -170,7 +170,7 @@ class HeadingTest(unittest.TestCase):
     def test_headings_are_where_they_are_printed(self):
         """标题前面没有空行、上一个文件末尾没有换行、正好换栏换页时，前一段的各行也记在标题那一行上，不能当成标题。实际位置由 TeX 自己写出来。"""
         tmp = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, tmp, True)
+        self.addCleanup(wipe, tmp)
         words = "Synthetic filler words go on for a while so that the paragraph takes some lines "
 
         def run(job):
@@ -225,7 +225,7 @@ class FloatBoxTest(unittest.TestCase):
     def test_boxes(self):
         """图和表的外框：缩小过的图不会伸出页面，框之间不重叠，各引擎一致。"""
         tmp = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, tmp, True)
+        self.addCleanup(wipe, tmp)
 
         def run(d, engine, name, text):
             (d / f"{name}.tex").write_text(text, encoding="utf-8")

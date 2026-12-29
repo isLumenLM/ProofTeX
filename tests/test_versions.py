@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from tests.helpers import wipe
 from prooftex import vcs, versions
 from prooftex.errors import ProofTeXError
 from prooftex.service import Project
@@ -35,7 +36,7 @@ class _Env(unittest.TestCase):
                 os.environ.pop(k, None)
             else:
                 os.environ[k] = v
-        shutil.rmtree(self.tmp, ignore_errors=True)
+        wipe(self.tmp)
 
     def write(self, path, text):
         path.parent.mkdir(parents=True, exist_ok=True)

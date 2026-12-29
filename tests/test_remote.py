@@ -1,13 +1,13 @@
 """AI 在隔离环境里经 ssh 使用 ProofTeX：安装脚本、参数转发和认出是哪份稿件。"""
 import json
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 
+from tests.helpers import wipe
 from prooftex import importer, remote
 from prooftex.errors import ProofTeXError
 from prooftex.service import Project
@@ -29,7 +29,7 @@ class RemoteCase(unittest.TestCase):
     def tearDown(self):
         os.environ.clear()
         os.environ.update(self._env)
-        shutil.rmtree(self.tmp, ignore_errors=True)
+        wipe(self.tmp)
 
     def pack(self, *args, at=None, probe=".prooftex-here-1-2"):
         if at:

@@ -13,7 +13,7 @@ from prooftex import edit, handoff, prompt, vcs, versions
 from prooftex.build import find_errors, parse_errors, parse_undefined
 from prooftex.errors import ProofTeXError
 from prooftex.service import Project, find_headings
-from tests.helpers import TempProject
+from tests.helpers import TempProject, wipe
 
 METHOD = "sections/method.tex"
 
@@ -389,7 +389,7 @@ class HandoffTest(AgentCase):
     def test_rest_of_the_repository(self):
         """稿件在更大的仓库里：改稿期间可以提交别的文件；交回只提交稿件，并说明还剩什么；正好有别的提交时等它做完。"""
         big = Path(tempfile.mkdtemp()).resolve()
-        self.addCleanup(shutil.rmtree, big, ignore_errors=True)
+        self.addCleanup(wipe, big)
         git = lambda *a: subprocess.run(["git", *a], cwd=big, capture_output=True, text=True, encoding="utf-8")
         shutil.copytree(self.t.root, big / "paper", ignore=shutil.ignore_patterns(".git", ".gitignore"), copy_function=shutil.copyfile)
         (big / "other.txt").write_text("a", encoding="utf-8")

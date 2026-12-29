@@ -671,6 +671,12 @@ function sizePage(p, live = false) {
   p.sheet.style.width = w;
   p.sheet.style.height = h;
   p.el.style.setProperty("--scale-factor", s);
+  sizeText(p);
+}
+
+/** 文字层只在画这一页时按当时的比例排一次，以后整层缩放：字号一变，浏览器就要把每个字重新排一遍，十几页就是几百毫秒。 */
+function sizeText(p) {
+  p.text.style.transform = p.textBase && p.textBase !== p.base ? `scale(${p.base / p.textBase})` : "";
 }
 
 /** 只在换了 PDF 时重建页面。画好之前，页面和各处状态都还是旧的那份，期间照常能选字。返回 true 表示已换上，"held" 表示作者正在操作、没有换。 */
@@ -876,6 +882,7 @@ function releaseFar() {
     p.painting?.task.cancel();
     p.canvas.width = 0;
     p.text.replaceChildren();
+    p.textBase = 0;
     p.lines = p.words = p.memo = null;
     Object.assign(p, { painting: null, paintedAt: 0, rendered: false, textReady: false });
     delete p.el.dataset.rendered;
@@ -909,8 +916,12 @@ async function renderPage(info) {
   info.rendered = true;
   await paint(info);
   const words = await info.page.getTextContent();
+  info.textBase = info.base;
+  info.text.style.setProperty("--scale-factor", info.textBase); // 自己有这个值，页面的比例再变也传不到每个字上
+  sizeText(info);
   const layer = new pdfjsLib.TextLayer({ textContentSource: words, container: info.text, viewport: info.page.getViewport({ scale: info.base }) });
   await layer.render();
+  sizeText(info);
   fitText(layer.textDivs, words.items.filter((x) => x.str !== undefined));
   Object.assign(info, { textReady: true, memo: null });
   info.el.dataset.rendered = "1";

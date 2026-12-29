@@ -1568,6 +1568,9 @@ async function part3() {
     await cdp.click("#zoom-in");
     await cdp.waitFor(`document.getElementById("zoom-label").textContent !== "${fitted}"`, 5000, "放大");
     const zoomed = await cdp.text("#zoom-label");
+    await sleep(500);
+    const layer = await cdp.eval(`(() => { const p = document.querySelector(".page[data-rendered]"), t = p.querySelector(".textLayer"), a = p.getBoundingClientRect(), b = t.getBoundingClientRect(); return { off: Math.max(Math.abs(a.left - b.left), Math.abs(a.top - b.top), Math.abs(a.right - b.right), Math.abs(a.bottom - b.bottom)), page: p.style.getPropertyValue("--scale-factor"), text: getComputedStyle(t).getPropertyValue("--scale-factor") }; })()`);
+    check(layer.off < 2 && layer.page !== layer.text, "放大后选字的一层仍和纸面重合，不重新排字", layer);
     await cdp.eval(`location.reload()`);
     await cdp.waitFor(`document.readyState === "complete" && Number(document.body.dataset.build) > 0 && document.querySelector(".page[data-rendered]")`, 30000, "重新打开");
     check(await cdp.text("#zoom-label") === zoomed, "重新打开后沿用上次的缩放比例", { fitted, zoomed });

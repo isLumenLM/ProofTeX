@@ -78,8 +78,23 @@ def _cmd_quote(arg: str) -> str:
 
 def run(cfg: BuildConfig, root: Path, timeout: int = 600, search: str | None = None) -> tuple[int, str, str]:
     """编译项目。返回 (退出码, 合并输出, 实际命令描述)。search：编译修订稿，优先从这个文件夹读取输入文件。"""
-    code, out, desc = run_tool(latexmk_args(cfg, root, bool(search)), root, timeout, search=search)
-    return code, _decode(out), desc
+    args = latexmk_args(cfg, root, bool(search))
+    code, out, desc = run_tool(args, root, timeout, search=search)
+    text = _decode(out)
+    if code and _only_empty_bib(text):  # 不停下来就能编完，得到的 PDF 是好的：latexmk 仍记作失败，这里算成功
+        i = args.index("-halt-on-error")
+        args[i:i + 1] = ["-f"] if "-g" in args else ["-f", "-g"]  # 上次停在半路，要从头再排一遍
+        _, out, desc = run_tool(args, root, timeout, search=search)
+        text = _decode(out)
+        if _only_empty_bib(text) and "Output written on" in text:
+            code = 0
+    return code, text, desc
+
+
+def _only_empty_bib(output: str) -> bool:
+    """只有一种错：稿件里放了参考文献表，正文还没有引用任何文献，表是空的。刚开始写的论文常这样。"""
+    errs = parse_errors(output)
+    return bool(errs) and all(e["file"].endswith(".bbl") and "missing \\item" in e["message"] for e in errs)
 
 
 def run_tool(args: list[str], root: Path, timeout: int = 600, search: str | None = None,

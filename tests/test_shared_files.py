@@ -1,11 +1,11 @@
 """稿件文件夹外的共用文件（附加路径）与 biblatex 文献。"""
 import os
-import shutil
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 
+from tests.helpers import wipe
 from prooftex import importer, vcs
 from prooftex.service import Project
 
@@ -39,7 +39,7 @@ class SharedFilesTest(unittest.TestCase):
                 os.environ.pop(k, None)
             else:
                 os.environ[k] = v
-        shutil.rmtree(self.tmp, ignore_errors=True)
+        wipe(self.tmp)
 
     def write(self, path, text):
         path.parent.mkdir(parents=True, exist_ok=True)
