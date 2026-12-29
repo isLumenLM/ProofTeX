@@ -292,7 +292,7 @@ class BuildArgsTest(unittest.TestCase):
                 _, _, desc = bld.run(bld.BuildConfig(), t.root)
             argv = run.call_args[0][0]
             self.assertEqual(argv[:4], ["ssh", "-o", "BatchMode=yes", "win"])
-            self.assertTrue(argv[4].startswith('cd /d "D:\\My Papers\\paper" && latexmk -norc'))
+            self.assertTrue(argv[4].startswith('cd /d "D:\\My Papers\\paper" && set "max_print_line=1000" && latexmk -norc'))
 
 
 class PathSafetyTest(unittest.TestCase):

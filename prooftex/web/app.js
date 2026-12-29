@@ -2559,9 +2559,8 @@ const commentCard = (c) => {
 function renderComment(c) {
   const a = c.anchor || {}, active = ui.active === c.id, here = active && !inNote(), closed = c.status === "resolved";
   const li = listItem([closed && "closed", c.review && "review"].filter(Boolean).join(" "), c.id, () => select(c.id, { scrollDoc: true }),
-    el("div", { class: "head" }, badge(c), el("span", { class: "grow" }),
+    el("div", { class: "head" }, badge(c), c.review ? el("span", { class: "rv-no", text: reviewLabel(ui.reviewOnly ? { ...c.review, reviewer: "" } : c.review) }) : null, el("span", { class: "grow" }),
       el("span", { class: "where", title: a.file ? place(a.file, a.line_start) : "", text: a.page ? `第 ${startOf(c)?.page || a.page} 页` : a.file ? place(a.file, a.line_start) : c.change ? place(c.change.file) : "整篇稿件" })));
-  if (c.review) li.append(el("div", { class: "rv-from", text: reviewLabel(ui.reviewOnly ? { ...c.review, reviewer: "" } : c.review) }));
   const quote = a.selected_text || (a.kind === "region" ? gist(a.source_text) : a.source_text) || "";
   if (c.change) li.append(diffNode(c.change));
   else if (quote) li.append(el("blockquote", {}, quote === a.selected_text && legible(quote) === quote ? quoteInto(el("span"), quote, startOf(c)?.page || a.page) : el("span", {}, ...printedLike(tidy(legible(quote))))));
@@ -2623,9 +2622,9 @@ function responseBox(c, active) {
     box.append(head(""), ta, el("div", { class: "actions" }, act("保存回复", save, { class: "primary" }), act("取消", stop)));
     return box;
   }
-  box.append(head(!r.response ? "" : r.by === "author" ? "你写的" : `${r.agent || "AI"} 起草`));
+  if (!r.response && !active) return el("div", { class: "where resp-none", text: "还没有给审稿人写回复" });
+  box.append(head(!r.response ? "还没有写" : r.by === "author" ? "你写的" : `${r.agent || "AI"} 起草`));
   if (r.response) box.append(el("div", { class: "resp-text" }, ...talk(r.response)));
-  else box.append(el("div", { class: "where", text: "还没有写" }));
   if (r.where.length) box.append(el("div", { class: "where", title: r.where.map((w) => place(w.file, ...w.lines)).join("\n"), text: `回复信里会引用 ${r.where.length} 处改动后的文字` }));
   if (!active) return box;
   if (ui.placing === c.id) {

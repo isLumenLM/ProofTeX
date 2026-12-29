@@ -556,6 +556,7 @@ textarea[data-draft^="reply:"] { min-height: 0 !important; }
 :is(.diff, blockquote, .now) .cell { display: inline-block; height: 1.05em; margin: 0 .3em; border-left: 1px solid var(--line); vertical-align: -.16em; } /* 表格两格之间 */
 .rv-from { margin-top: 5px; font: 14.5px/1.5 var(--song); color: var(--muted); } .balloon .rv-from { margin-top: 0; }
 .rv-head { margin: 0 20px; padding: 20px 0 6px; border-bottom: 1px solid var(--line); font: 18px/1.5 var(--song); }
+.head .rv-no { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 14px/20px var(--song); color: var(--text); } .resp-none { margin-top: 6px; }
 .resp { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line); font: 13.5px/1.6 var(--sans); }
 .resp-head { display: flex; justify-content: space-between; gap: 10px; font-size: 12.5px; font-weight: 600; } .resp-head .where { font-weight: 400; }
 .resp-text { margin: 4px 0; white-space: pre-wrap; overflow-wrap: anywhere; }

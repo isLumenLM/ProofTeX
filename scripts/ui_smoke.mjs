@@ -159,7 +159,7 @@ async function startBrowser() {
   if (!BROWSER) throw new Error("请设置 PROOFTEX_BROWSER 为 Edge 或 Chrome 的路径");
   const p = spawn(BROWSER, [
     // 通过 SSH 等非交互会话运行时 GPU 进程无法工作，必须这样组合才能正常出帧、截图
-    "--headless=new", "--disable-gpu", "--disable-gpu-compositing", "--in-process-gpu", `--remote-debugging-port=${CDP_PORT}`, `--user-data-dir=${path.join(WORK, "profile")}`,
+    "--headless=new", "--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4", /* 有鼠标：指着才出现的按钮按真实情况测 */ "--disable-gpu", "--disable-gpu-compositing", "--in-process-gpu", `--remote-debugging-port=${CDP_PORT}`, `--user-data-dir=${path.join(WORK, "profile")}`,
     "--no-first-run", "--no-default-browser-check", "--disable-background-networking", "--disable-sync",
     "--disable-extensions", "--disable-component-update", "--disable-features=msEdgeSidebar,Translate",
     "--window-size=1500,1000", "--force-device-scale-factor=1", "about:blank",
@@ -548,6 +548,13 @@ async function part1() {
   await key("j");
   await cdp.waitFor(`document.querySelector("#change-list .item.active")`, 3000, "J 选中修改");
   const order = await cdp.eval(`[...document.querySelectorAll("#change-list .item")].map((x) => x.dataset.id)`);
+  const lit = async () => cdp.eval(`(() => { const a = document.querySelector("#change-list .item.change:not(.active, .kept) > .actions"); return [getComputedStyle(a).opacity, a.parentElement.getBoundingClientRect().left + 40, a.parentElement.getBoundingClientRect().top + 20]; })()`);
+  await cdp.mouse("mouseMoved", 5, 400, 0);
+  await sleep(500); // 选中的那条正在展开，等列表停稳
+  const dim = await lit();
+  await cdp.mouse("mouseMoved", dim[1], dim[2], 0);
+  await sleep(150);
+  check(dim[0] === "0" && (await lit())[0] === "1", "鼠标指到一处修改，那一处才出现按钮", dim);
   await cdp.click(`#change-list .item[data-id="${order[0]}"] .keep`);
   await cdp.waitFor(`document.getElementById("change-count").textContent === "1" && document.querySelector("#change-list .item.kept") && document.querySelector("#pages .chg-bar.kept")`, 3000, "保留一处");
   check(await cdp.eval(`document.querySelector("#change-list .item.active")?.dataset.id === ${JSON.stringify(order[1])}`), "保留一处修改后自动转到下一处");

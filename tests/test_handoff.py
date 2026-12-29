@@ -631,6 +631,9 @@ class ParseTest(unittest.TestCase):
 
     def test_errors_and_undefined(self):
         out = "junk\n./sections/a b.tex:12: Undefined control sequence.\nl.12 \\foo\nD:\\x\n"
+        long = "./sections/method.tex:5: LaTeX Error: \\begin{equation} on input line 3 ended by"
+        self.assertEqual(len(long), 79)  # TeX 在这里折行
+        self.assertEqual(parse_errors(long + "\n \\end{equaton}.\n\nSee the LaTeX manual")[0]["message"], long.split(": ", 1)[1] + " \\end{equaton}.")
         self.assertEqual(parse_errors("./main.tex:3: Missing $ inserted.\n" + out)[0],
                          {"file": "main.tex", "line": 3, "message": "Missing $ inserted."})
         log = "LaTeX Warning: Citation `smith2020' on page 1 undefined on input line 3.\n" \

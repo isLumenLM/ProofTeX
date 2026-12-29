@@ -86,25 +86,25 @@ def run_tool(args: list[str], root: Path, timeout: int = 600, search: str | None
              stdout_only: bool = False) -> tuple[int, bytes, str]:
     """在 root 目录运行 TeX 工具（本机，或按 PROOFTEX_REMOTE_HOST 通过 SSH）。返回原始字节输出。"""
     remote = _remote()
-    env = None
+    own = {"max_print_line": "1000"}  # TeX 默认满 79 个字符就折行，报错和告警会断成两截
     if search:
         sep, old = (";", "") if remote else (os.pathsep, os.environ.get("TEXINPUTS", ""))
-        env = {**os.environ, "TEXINPUTS": f"{search}{sep}.{sep}{old}"}  # 末尾的分隔符表示再查默认路径
+        own["TEXINPUTS"] = f"{search}{sep}.{sep}{old}"  # 末尾的分隔符表示再查默认路径
     if remote:
         host, local, rdir = remote
         rel = root.resolve().as_posix()
         if not (rel == local or rel.startswith(local + "/")):
             raise ValueError(f"项目 {rel} 不在 PROOFTEX_PATH_MAP 的本地前缀 {local} 之下")
         win = str(PureWindowsPath(rdir) / PureWindowsPath(rel[len(local):].lstrip("/")))
-        remote_cmd = f"cd /d {_cmd_quote(win)} && " + (
-            f'set "TEXINPUTS={env["TEXINPUTS"]}" && ' if env else "") + " ".join(_cmd_quote(a) for a in args)
+        remote_cmd = f"cd /d {_cmd_quote(win)} && " + "".join(
+            f'set "{k}={v}" && ' for k, v in own.items()) + " ".join(_cmd_quote(a) for a in args)
         full = ["ssh", "-o", "BatchMode=yes", host, remote_cmd]
         desc = f"ssh {host} {remote_cmd}"
     else:
         full = args
         desc = shlex.join(args)
     try:
-        p = subprocess.run(full, cwd=root, capture_output=True, timeout=timeout, env=env)
+        p = subprocess.run(full, cwd=root, capture_output=True, timeout=timeout, env={**os.environ, **own})
     except FileNotFoundError as e:
         return 127, f"找不到可执行文件：{e.filename}".encode("utf-8"), desc
     except subprocess.TimeoutExpired:
@@ -133,6 +133,8 @@ def parse_errors(output: str) -> list[dict]:
     text = output.replace("\r\n", "\n")
     for m in _ERR.finditer(text):
         f, ln, msg = m.groups()
+        if len(m[0]) == 79 and (rest := text[m.end() + 1:].split("\n", 1)[0].rstrip()):  # 不认 max_print_line 的 TeX：接上折到下一行的
+            msg += rest
         if f.endswith(".tlu"):  # TeX Live 启动脚本自己的报错，与稿件无关
             continue
         e = {"file": f.replace("\\", "/"), "line": int(ln), "message": msg.strip()}
