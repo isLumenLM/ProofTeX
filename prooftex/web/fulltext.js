@@ -1,7 +1,7 @@
 // 译文：右侧“译文”页，以及页边的译文便签。
 // 右侧“译文”：和 PDF 上的原文互相对照，可以译一句、一段、一页或全文。深色的字是译文，灰色的是原文。
 // 译过的段落存在本机，稿件改动后只需补译改过的几段。没有点翻译时不发送任何内容。
-import { $, api, ask, el, fail, store, toast } from "/static/util.js";
+import { $, api, ask, calm, el, expose, fail, slide, store, toast } from "/static/util.js";
 import { closest, linkLines, paragraphs, sentences } from "/static/lines.js";
 import { squash, tidy } from "/static/text.js";
 
@@ -414,13 +414,19 @@ function render() {
   head();
 }
 
-/** 选中一段，或其中的一句：两边都标出来。scroll：把 PDF 滚到那里。 */
+/** 选中一段，或其中的一句：两边都标出来。scroll：是在列表里点的，把 PDF 滚到那里；点的那行字留在原地。 */
 function pick(i, sent, scroll) {
-  const was = ft.active, p = ft.paras[i];
+  const was = ft.active, p = ft.paras[i], list = $("ft-list");
+  const at = () => { const li = itemAt(i); return (li?.querySelector(`.ft-s[data-s="${sent}"]`) || li?.querySelector(".ft-t, .ft-o") || li)?.getBoundingClientRect().top; }, top = at();
+  slide(list);
   Object.assign(ft, { active: i, sent: sentsOf(p).length > 1 ? sent : -1 });
   for (const n of new Set([was, i])) { const li = itemAt(n); if (li) fill(li, ft.paras[n]); }
+  if (scroll) {
+    list.scrollTop += at() - top;
+    if (itemAt(i).offsetHeight < list.clientHeight) expose(itemAt(i));
+  }
   const b = ft.boxes[i]?.[0];
-  if (scroll && b && was !== i) app.goTo(b.page, b.rect[1], 1 / 4, !matchMedia("(prefers-reduced-motion: reduce)").matches);
+  if (scroll && b && was !== i) app.goTo(b.page, b.rect[1], 1 / 4, !calm.matches);
   app.redraw();
 }
 

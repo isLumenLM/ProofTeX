@@ -84,6 +84,35 @@ export function fill(list, cards) {
   next.forEach((n, i) => { if (list.children[i] !== n) list.insertBefore(n, list.children[i] || null); });
 }
 
+export const calm = matchMedia("(prefers-reduced-motion: reduce)"); // 系统里关掉了动画
+
+const leaving = new Map(); // 正要重画的列表 → 各条原来的位置
+/** 列表要重画了：记下各条在哪，下一帧从那里滑到新的位置。一条展开、另一条收起，看得出谁去了哪里。 */
+export function slide(list) {
+  if (calm.matches || leaving.has(list) || !list.checkVisibility()) return;
+  const key = (n) => n.dataset.id ?? n.dataset.i ?? n, top = (n) => n.getBoundingClientRect().top;
+  leaving.set(list, new Map([...list.children].map((n) => [key(n), top(n)])));
+  requestAnimationFrame(() => {
+    const was = leaving.get(list), { top: from, bottom: to } = list.getBoundingClientRect();
+    leaving.delete(list);
+    if (!list.checkVisibility()) return;
+    const rows = [...list.children];
+    for (const n of rows) for (const a of n.getAnimations()) if (a.id === "slide") a.cancel();
+    for (const [n, y, h] of rows.map((n) => [n, top(n), n.offsetHeight])) {
+      const d = was.get(key(n)) - y;
+      if (!(Math.abs(d) > 1 && Math.abs(d) < 600) || Math.max(y, y + d) + h < from || Math.min(y, y + d) > to) continue;
+      n.animate({ transform: [`translateY(${d}px)`, "none"] }, { duration: 200, easing: "cubic-bezier(.2, .75, .25, 1)", id: "slide" });
+    }
+  });
+}
+
+/** 列表里的这一条整条露出来；已经看得见就不动。 */
+export function expose(li) {
+  if (!li?.checkVisibility()) return;
+  const r = li.getBoundingClientRect(), box = li.parentElement.getBoundingClientRect();
+  if ((r.top < box.top - 1 || r.bottom > box.bottom + 1) && (r.height < box.height || r.top > box.top)) li.scrollIntoView({ block: "nearest" });
+}
+
 /** 分了段的文字：段间隔开半行，不空出一整行。 */
 export const prose = (text) => (text || "").trim().split(/\n\s*\n/).flatMap((t, i) => (i ? [el("span", { class: "brk" }), t] : [t]));
 

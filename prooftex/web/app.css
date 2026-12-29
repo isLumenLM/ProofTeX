@@ -69,7 +69,7 @@ select { appearance: none; padding: 0 28px 0 11px; border: 1px solid var(--line)
 select:hover { border-color: var(--faint); }
 option { background: var(--slip); color: var(--text); }
 input:is([type=text], [type=password]) { padding: 0 11px; min-width: 0; border: 1px solid var(--line); background: var(--slip); }
-input[type=checkbox] { width: 15px; height: 15px; margin: 0 4px 0 0; accent-color: var(--fill); vertical-align: -2.5px; }
+input:is([type=checkbox], [type=radio]) { width: 15px; height: 15px; margin: 0 4px 0 0; accent-color: var(--fill); vertical-align: -2.5px; }
 textarea { display: block; width: 100%; padding: 9px 11px; border: 1px solid var(--line); border-radius: 4px; background: var(--slip); resize: vertical; }
 input:is([type=text], [type=password]):focus, textarea:focus, #page-input:focus { outline: none; border-color: var(--ink); box-shadow: 0 0 0 3px var(--ink-soft); }
 input[type=file] { font-size: 13.5px; color: var(--muted); }
@@ -79,6 +79,7 @@ input[type=file]::file-selector-button { height: 32px; margin-right: 12px; paddi
 #viewer:focus-visible { outline: none; }
 ::selection { background: color-mix(in srgb, var(--hi) 46%, transparent); }
 kbd { display: inline-block; min-width: 22px; padding: 0 6px; border-radius: 3px; background: var(--wash); font: 13px/21px var(--song); text-align: center; box-shadow: 0 1px 0 var(--line); }
+code { font: .93em var(--mono); }
 .grow { flex: 1; }
 .row { display: flex; gap: 8px; align-items: center; margin-top: 10px; }
 .row.end { justify-content: flex-end; }
@@ -444,9 +445,10 @@ body.side-hidden:not(.no-project) #rail { display: flex; }
 .item { position: relative; margin: 0 8px 0 13px; padding: 12px 12px 14px 7px; border-radius: 2px; cursor: pointer; transition: background-color .16s; }
 .item + .item:not(.active)::before { content: ""; position: absolute; top: 0; left: 7px; right: 12px; height: 1px; background: var(--line-soft); }
 .item.active + .item::before { opacity: 0; }
+.item, .ft-p { scroll-margin: 10px; }
 .item:focus-visible { outline-offset: -2px; }
 .item:hover { background: color-mix(in srgb, var(--slip) 42%, transparent); }
-.item.active { margin-block: 6px; background: var(--slip); box-shadow: var(--cast-s); cursor: auto; }
+.item.active { z-index: 1; margin-block: 6px; background: var(--slip); box-shadow: var(--cast-s); cursor: auto; }
 .item.closed, .item.kept { color: var(--muted); }
 .item .head { display: flex; gap: 8px; align-items: center; min-height: 20px; font-size: 12.5px; line-height: 20px; color: var(--muted); }
 .item .head .where { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -468,10 +470,10 @@ body.side-hidden:not(.no-project) #rail { display: flex; }
 .thread li { margin-top: 7px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .thread li.agent { color: var(--ink); }
 .thread li.author { font: 17px/1.5 var(--kai); }
-.balloon .thread li.author { font-size: 16.5px; }
-.thread .who { margin-right: 7px; font: 600 12.5px/1 var(--sans); }
+.balloon .thread { line-height: 1.6; } .balloon .thread li.author { font-size: 16.5px; } .balloon .thread li:first-child { margin-top: 4px; } /* 和没打开时一模一样，打开时字不挪 */
+.thread .who, .b-reply .who { margin-right: 7px; font: 600 12.5px/1 var(--sans); }
 .thread li.author .who { font-weight: 400; color: var(--muted); }
-.thread li, .body, .b-body { position: relative; }
+.thread li, .body, .b-body, .b-reply { position: relative; }
 .re-btn { float: right; height: 24px; margin: 0 -6px 0 8px; padding: 0 6px; border: 0; background: none; color: var(--muted); font: 12.5px/1 var(--sans); }
 .re-btn:hover:not(:disabled), .re-btn:focus-visible { color: var(--ink); background: var(--wash); }
 @media (hover: hover) { /* 指到哪一句，才在那一句的右端出现“回复” */
@@ -603,7 +605,7 @@ textarea[data-draft^="reply:"] { min-height: 0 !important; }
 .ft-s { border-radius: 2px; }
 .ft-s:hover { background: var(--wash-2); }
 .ft-s.done { font: 14.5px/1.75 var(--sans); color: var(--text); }
-.ft-p.active, .ft-p.active:hover { margin: 6px 0; padding: 12px; background: var(--slip); box-shadow: var(--cast-s); }
+.ft-p.active, .ft-p.active:hover { position: relative; z-index: 1; margin: 6px 0; padding: 12px; background: var(--slip); box-shadow: var(--cast-s); }
 .ft-p.active .ft-s.on { background: var(--ink-soft); color: var(--text); box-shadow: 0 0 0 2px var(--ink-soft); }
 .ft-p.active .ft-t { cursor: text; }
 .ft-p.active > .ft-t + .ft-o { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line-soft); }
@@ -633,7 +635,7 @@ textarea[data-draft^="reply:"] { min-height: 0 !important; }
 .pop-title { margin-bottom: 10px; font: 18px/1.5 var(--song); }
 .pop-title strong { font-weight: 400; }
 .pop-title .where { margin-left: 6px; } #editor-note:not(:empty) { margin: -4px 0 10px; }
-#composer-quote { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); } /* 选中的字就在旁边划着，只给读屏软件念 */
+#composer-quote, .aloud { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); } /* 选中的字就在旁边划着，只给读屏软件念 */
 #composer-body { padding: 0; border: 0; background: none; box-shadow: none; }
 #composer .row { gap: 2px; margin: 8px -6px 0; }
 #composer .row button { height: 30px; padding: 0 8px; color: var(--muted); }
@@ -703,6 +705,7 @@ button.primary.danger:hover:not(:disabled) { background: #862219; }
 #letter-dialog .row.end { margin-top: 22px; }
 .grid { display: grid; grid-template-columns: max-content 1fr; gap: 12px 16px; align-items: center; margin: 14px 0; }
 #main-select { justify-self: start; max-width: 100%; }
+#main-select, #engine-select { min-width: 150px; }
 #settings-dialog #current-path { margin: 0; overflow-wrap: anywhere; }
 
 .recent { list-style: none; margin: 0 -10px; padding: 0; }
@@ -720,6 +723,7 @@ button.primary.danger:hover:not(:disabled) { background: #862219; }
 #browse-list .pick { height: 26px; margin-right: 4px; background: var(--slip); }
 #ai-dialog h3 { margin: 0 0 4px; } #ai-dialog p { margin: 0 0 8px; }
 .cmd { margin: 0 0 10px; padding: 10px 12px; background: var(--wash); border-radius: 3px; font: 12.5px/1.6 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; user-select: all; }
+.cmd span { white-space: nowrap; } /* 不在 --install 的两道横线后面断开 */
 #extra-list { list-style: none; margin: 8px 0; padding: 0; overflow-wrap: anywhere; }
 #drop-hint { position: fixed; inset: 12px; z-index: 70; display: grid; place-items: center; border: 2px dashed var(--ink); border-radius: 4px; background: color-mix(in srgb, var(--desk) 88%, transparent); font: 26px var(--song); pointer-events: none; }
 

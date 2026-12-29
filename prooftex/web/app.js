@@ -15,7 +15,7 @@ import * as find from "/static/find.js";
 import * as fulltext from "/static/fulltext.js";
 import { plainly } from "/static/texerrors.js";
 import { allMatches, restOnPage, squash, tidy, withGaps } from "/static/text.js";
-import { $, TOKEN, api, ask, el, fail, fill, fmtSeconds, fmtTime, hideToast, icon, prose, px, request, seal, setPaper, showStale, store, toast, uid, undoing, vanish } from "/static/util.js";
+import { $, TOKEN, api, ask, calm, el, expose, fail, fill, fmtSeconds, fmtTime, hideToast, icon, prose, px, request, seal, setPaper, showStale, slide, store, toast, uid, undoing, vanish } from "/static/util.js";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = "/static/vendor/pdfjs/pdf.worker.min.mjs";
 
@@ -553,7 +553,6 @@ async function loadExtras(buildId, view) {
   await loadProgress();
 }
 
-const calm = matchMedia("(prefers-reduced-motion: reduce)"); // 系统里关掉了动画
 const dpr = () => window.devicePixelRatio || 1;
 const clampScale = (s) => Math.min(4, Math.max(0.3, s));
 /** 让页面的宽度正好是整数个像素：画布不用再缩放，字才清楚。 */
@@ -1621,7 +1620,7 @@ function balloon(c) {
       handled(c) && !full ? el("button", { type: "button", class: "b-ok", title: "改得没问题，标为已解决", onclick: () => closeComment(c).catch(fail) }, icon("check"), "确认") : null) : null,
     c.review ? el("div", { class: "rv-from", text: reviewLabel(c.review) }) : null,
     editing ? null : el("div", { class: "b-body" }, full ? replyButton(c, 0) : null, ...talk(c.body)),
-    ...(full ? [commentThread(c, true)] : [last ? el("div", { class: `b-reply ${last.actor}` }, ...talk(last.text)) : null]),
+    ...(full ? [commentThread(c, true, true)] : [last ? el("div", { class: `b-reply ${last.actor}` }, who(c, last, true), ...talk(last.text)) : null]),
     full && c.review && !editing ? responseBox(c, true) : null,
     ...(editing ? editForm(c) : full ? commentActions(c) : []));
   const pick = () => select(c.id, { scrollList: true, note: true });
@@ -1669,7 +1668,9 @@ function fillNotes(info, seen = false) {
     const own = items.filter((it) => (side === left) === onLeft(info, it.rect)).sort((a, b) => a.y - b.y), was = noteAt.get(info.num);
     for (const it of own) {
       it.line = leader(it.id);
-      const old = was?.get(it.id);
+      const old = was?.get(it.id), hold = () => { if (!it.on) ui.held = { id: it.id, y: parseFloat(it.node.style.top) / info.scale }; };
+      it.node.addEventListener("click", (ev) => { if (!ev.target.closest("button, textarea")) hold(); }, true);
+      it.node.addEventListener("keydown", (ev) => { if (ev.key === "Enter" && ev.target === it.node) hold(); }, true);
       if (old) { it.node.style.top = old.top; it.line.setAttribute("d", old.d); } // 已经在那儿的，从原来的位置滑过去
       side.append(it.node);
       leaders.append(it.line);
@@ -1776,13 +1777,20 @@ function spare(info, isLeft) {
 }
 const PAGE_GAP = 26; // 和样式里 #pages 的 gap 一样
 
-/** 展开的便签放在哪里：对着它的文字，但整张都要看得见，页面不用动。展开那一刻屏幕上是这一页的哪一段，记下来，之后滚动时它不会跟着跑。 */
+/** 屏幕上现在是这一页的哪一段。 */
+function inView(info) {
+  const v = $("viewer"), vb = v.getBoundingClientRect(), top = vb.top + (gliding ? landing - v.scrollTop : 0) - info.row.getBoundingClientRect().top;
+  return { num: info.num, from: (top + 8) / info.scale, to: (top + vb.height - 14) / info.scale };
+}
+
+/** 展开的便签放在哪里：直接点它的，就在原地拿起来；从论文、列表、键盘过来的，对着它的文字。整张都要看得见，页面不用动。
+ *  展开那一刻屏幕上是这一页的哪一段，记下来，之后滚动时它不会跟着跑。 */
 function openAt(info, it) {
   if (ui.sight?.id !== it.id || ui.sight.num !== info.num) {
-    const v = $("viewer"), vb = v.getBoundingClientRect(), top = vb.top + (gliding ? landing - v.scrollTop : 0) - info.row.getBoundingClientRect().top;
-    ui.sight = { id: it.id, num: info.num, from: (top + 8) / info.scale, to: (top + vb.height - 14) / info.scale };
+    ui.sight = { id: it.id, ...inView(info), y: ui.held?.id === it.id ? ui.held.y : null };
+    ui.held = null;
   }
-  const { from, to } = ui.sight, s = info.scale, y = it.y * s - 19;
+  const { from, to } = ui.sight, s = info.scale, y = ui.sight.y === null ? it.y * s - 19 : ui.sight.y * s;
   return to < 0 || from > info.size[1] ? y : Math.max(from * s, Math.min(y, to * s - it.h)); // 这一页不在屏幕上时不管
 }
 
@@ -1791,7 +1799,7 @@ const grown = new ResizeObserver((all) => {
   const node = all.at(-1).target, info = ui.pages.find((p) => p.row.contains(node)), it = info?.notes.flatMap((n) => n.items).find((x) => x.node === node);
   if (!it || !node.offsetHeight || Math.abs(node.offsetHeight - it.h) < 1) return;
   it.h = node.offsetHeight;
-  if (node.contains(document.activeElement)) ui.sight = null;
+  if (node.contains(document.activeElement) && ui.sight) Object.assign(ui.sight, inView(info));
   arrange(info);
 });
 
@@ -2184,11 +2192,12 @@ async function saveEditor(ev) {
 // ---------- AI ----------
 async function openAiSetup() {
   const { command, wsl } = await api("/api/ai/setup");
-  $("ai-cmd-install").textContent = `${command} skill --install`;
-  $("ai-cmd-skill").textContent = `${command} skill`;
-  $("ai-cmd-ssh").textContent = `ssh windows '${command} skill --for-ssh windows' | sh`;
+  const show = (id, text) => $(id).replaceChildren(...text.split(/(--\S+)/).map((x, i) => (i % 2 ? el("span", { text: x }) : x)));
+  show("ai-cmd-install", `${command} skill --install`);
+  show("ai-cmd-skill", `${command} skill`);
+  show("ai-cmd-ssh", `ssh windows '${command} skill --for-ssh windows' | sh`);
   $("ai-wsl").hidden = !wsl;
-  $("ai-cmd-wsl").textContent = wsl ? `${wsl} skill --install` : "";
+  if (wsl) show("ai-cmd-wsl", `${wsl} skill --install`);
   $("ai-dialog").showModal();
 }
 
@@ -2378,7 +2387,7 @@ function focusMark() {
 function renderLists() {
   if (ui.composing) { ui.listsStale = true; return; }
   const refocus = focusMark();
-  const tops = ["comment-list", "change-list"].map((id) => [id, $(id).scrollTop]);
+  const tops = ["comment-list", "change-list"].map((id) => { slide($(id)); return [id, $(id).scrollTop]; });
   renderCommentList();
   renderChangeList();
   for (const [id, top] of tops) $(id).scrollTop = top;
@@ -2500,8 +2509,8 @@ function renderComment(c) {
   else if (quote) li.append(el("blockquote", {}, el("span", { text: tidy(quote) })));
   if (a.file && a.locate_status !== "ok" && !closed && !handled(c)) li.append(el("div", { class: "where", text: "这里的原文后来改动过，位置可能不准。" }));
   if (ui.editing === c.id && !(active && inNote())) { li.append(...editForm(c)); return li; }
-  if (handled(c) && a.note === "rewritten" && !c.change && active) li.append(el("div", { class: "now" }, el("span", { class: "who", text: "现在：" }), a.source_text));
   li.append(el("div", { class: "body" }, here ? replyButton(c, 0) : null, ...talk(c.body)));
+  if (handled(c) && a.note === "rewritten" && !c.change && active) li.append(el("div", { class: "now" }, el("span", { class: "who", text: "现在：" }), a.source_text));
   if (c.replies.length) li.append(commentThread(c, here));
   if (c.review) li.append(responseBox(c, here));
   if (!active) return li;
@@ -2654,10 +2663,12 @@ const speaker = (r) => r.name || (r.actor === "author" ? "你" : r.agent_name ||
 const sayOf = (c, id) => (id === 0 ? { actor: "author", name: c.review ? c.review.reviewer || "审稿意见" : "", text: c.body } : c.replies.find((r) => r.id === id));
 const quoted = (c, id) => { const r = sayOf(c, id); return r ? `${speaker(r)}：${r.text.replace(/\s+/g, " ").slice(0, 80)}` : ""; };
 
+/** 这句是谁说的。便签（note）上字体和颜色已经分得清，名字只给读屏软件念；不止一个 AI 说过话时才写出来。 */
+const who = (c, r, note) => el("span", { class: note && !r.name && (r.actor === "author" || new Set(c.replies.filter((x) => x.actor === "agent").map(speaker)).size < 2) ? "who aloud" : "who", text: speaker(r) });
 /** 往来的各句；canReply：每句旁边有“回复”。指明了回复哪一句、又不是紧接着上一句的，写出那一句。 */
-const commentThread = (c, canReply) => (c.replies.length ? el("ul", { class: "thread" }, ...c.replies.map((r, i) => {
+const commentThread = (c, canReply, note = false) => (c.replies.length ? el("ul", { class: "thread" }, ...c.replies.map((r, i) => {
   const about = r.reply_to !== null && r.reply_to !== (i ? c.replies[i - 1].id : 0) ? quoted(c, r.reply_to) : "";
-  return el("li", { class: r.actor }, canReply ? replyButton(c, r.id) : null, el("span", { class: "who", text: speaker(r) }), about ? el("span", { class: "re", text: about }) : null, ...talk(r.text));
+  return el("li", { class: r.actor }, canReply ? replyButton(c, r.id) : null, who(c, r, note), about ? el("span", { class: "re", text: about }) : null, ...talk(r.text));
 })) : null);
 
 const replyButton = (c, id) => el("button", { type: "button", class: "re-btn", text: "回复", "aria-label": `回复这一句：${quoted(c, id)}`, onclick: () => {
@@ -2835,9 +2846,12 @@ function select(id, { scrollDoc = false, scrollList = false, note = false } = {}
     setTab(h ? "changes" : "comments", false);
     if (!h && !ui.margins) showSide(true); // 没有页边批注时，内容只能在右侧看
   }
+  const row = () => document.querySelector(`#sidebar .item[data-id="${id}"]`), top = scrollList ? null : row()?.getBoundingClientRect().top;
   renderLists();
   renderOverlays([was, id]);
-  if (scrollList) document.querySelector(`#sidebar .item[data-id="${id}"]`)?.scrollIntoView({ block: "nearest" });
+  const li = row();
+  if (li && top !== null) li.parentElement.scrollTop += li.getBoundingClientRect().top - top; // 点的就是列表里这一条：在原地展开
+  expose(li);
   if (!scrollDoc) return;
   const x = h || comments().find((c) => c.id === id), at = x && startOf(x), y = at && depth(at) / $("viewer").clientHeight;
   if (at && !(y > 0.12 && y < 0.6)) { // 已经在眼前了，就不滚
@@ -3937,7 +3951,6 @@ async function openSettings(detected = null) {
   const proj = ui.state?.project;
   if (!proj) return;
   $("settings-error").textContent = "";
-  $("config-msg").textContent = "";
   $("current-path").textContent = proj.root;
   $("auto-build").checked = store.get("autoBuild", true);
   if (!$("settings-dialog").open) $("settings-dialog").showModal();
@@ -4170,7 +4183,7 @@ function onKey(ev) {
     else if (ui.draft) dismissComposer();
     else if (ui.placing) { ui.placing = null; hideToast(); redraw(); }
     else if (narrow()) { showSide(false); showLeft(false); }
-    else if ((sideHidden() || ui.at === "note") && ui.active) { const had = ui.active; letGo(); redraw([had]); }
+    else if (ui.active) { const had = ui.active; letGo(); redraw([had]); }
     return;
   }
   if (mod || ev.altKey || ev.target.closest("input, textarea, select")) return;
@@ -4183,6 +4196,7 @@ function onKey(ev) {
     a: () => (h ? keep(h) : c && handled(c) && closeComment(c, true).catch(fail)),
     r: () => (h ? !ev.repeat && !aiRunning() && !ui.building && revert([h.id]) : c && focusReply(c)),
     e: () => c && !["in_progress", "resolved"].includes(c.status) && startEdit(c),
+    delete: () => c && !ev.repeat && c.status !== "in_progress" && removeComment(c).catch(fail),
     g: openGeneral, p: () => togglePapers(), "+": () => zoom(1), "=": () => zoom(1), "-": () => zoom(-1), 0: () => zoom(0),
     "\\": () => showSide(sideHidden(), true), "[": () => showLeft(leftHidden(), true),
   }[ev.key.toLowerCase()];
