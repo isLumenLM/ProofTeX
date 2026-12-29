@@ -9,6 +9,7 @@
 """
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import mimetypes
@@ -82,6 +83,10 @@ class Handler(BaseHTTPRequestHandler):
     app: App  # 由 make_server 注入
     server_version = "ProofTeX"
     sys_version = ""
+    protocol_version = "HTTP/1.1"  # 连接留着接着用。打开一次页面要取几十个文件，每个都新建连接，电脑忙时会有连不上的，页面就缺一块
+    disable_nagle_algorithm = True  # 头和正文是分开写的，不关掉的话正文要等对方先确认
+    timeout = 120  # 秒。连接空着这么久就关掉
+    _left = 0  # 请求的正文还有多少没读
 
     # ---------- 通用 ----------
     def log_message(self, fmt, *args):  # 日志不记录请求内容（可能含原文或批注）
@@ -91,10 +96,31 @@ class Handler(BaseHTTPRequestHandler):
         host = (self.headers.get("Host") or "").lower()
         return host in (f"127.0.0.1:{self.app.port}", f"localhost:{self.app.port}")
 
+    def parse_request(self) -> bool:
+        ok, self._left = super().parse_request(), 0
+        if ok:
+            n = self.headers.get("Content-Length") or "0"
+            self._left = int(n) if n.isdecimal() else 0
+            if not n.isdecimal() or self.headers.get("Transfer-Encoding"):
+                self.close_connection = True  # 不知道正文到哪里为止
+        return ok
+
+    def _read(self, n: int) -> bytes:
+        data = self.rfile.read(min(n, self._left))
+        self._left -= len(data)
+        return data
+
     def _send(self, status: int, body: bytes, ctype: str, extra: dict | None = None) -> None:
+        if self._left > MAX_BODY:
+            self.close_connection = True
+        elif self._left:  # 没用到的正文也要读完，否则会当成下一个请求
+            self._read(self._left)
         self.send_response(status)
+        if self.close_connection:
+            self.send_header("Connection", "close")
         self.send_header("Content-Type", ctype)
-        self.send_header("Content-Length", str(len(body)))
+        if status != HTTPStatus.NOT_MODIFIED:
+            self.send_header("Content-Length", str(len(body)))
         self.send_header("Content-Security-Policy", CSP)
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
@@ -119,7 +145,7 @@ class Handler(BaseHTTPRequestHandler):
             raise ProofTeXError("too_large", "请求过大")
         if not (self.headers.get("Content-Type") or "").startswith("application/json"):
             raise ProofTeXError("bad_content_type", "需要 application/json")
-        data = json.loads(self.rfile.read(n) or b"{}")
+        data = json.loads(self._read(n) or b"{}")
         if not isinstance(data, dict):
             raise ProofTeXError("bad_body", "请求体应为 JSON 对象")
         return data
@@ -172,8 +198,11 @@ class Handler(BaseHTTPRequestHandler):
         target = (WEB / rel).resolve()
         if not target.is_relative_to(WEB) or not target.is_file() or target.name == "index.html":
             return self._error(HTTPStatus.NOT_FOUND, "not_found", "不存在")
-        ctype = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
-        self._send(HTTPStatus.OK, target.read_bytes(), ctype, {"Cache-Control": "max-age=3600"} if target.suffix == ".woff2" else None)  # 字体很少变，不必每次重读
+        ctype, st = mimetypes.guess_type(target.name)[0] or "application/octet-stream", target.stat()
+        tag = f'"{st.st_mtime_ns:x}-{st.st_size:x}"'
+        extra = {"ETag": tag, "Cache-Control": "max-age=3600" if target.suffix == ".woff2" else "no-cache"}  # 每次都问一声变了没有；字体很少变，一小时问一次
+        same = self.headers.get("If-None-Match") == tag
+        self._send(HTTPStatus.NOT_MODIFIED if same else HTTPStatus.OK, b"" if same else target.read_bytes(), ctype, extra)
 
     def _locked(self, fn):
         lock = self.app.build_lock
@@ -213,7 +242,7 @@ class Handler(BaseHTTPRequestHandler):
                 with os.fdopen(fd, "wb") as f:
                     left = n
                     while left > 0:
-                        chunk = self.rfile.read(min(left, 1 << 20))
+                        chunk = self._read(min(left, 1 << 20))
                         if not chunk:
                             raise ProofTeXError("upload_incomplete", "上传中断")
                         f.write(chunk)
@@ -489,17 +518,19 @@ def browse(path: str) -> dict:
 
 def ui_stamp() -> str:
     """界面文件的版本：服务重启后，页面据此判断能直接接着用，还是要刷新。"""
-    h = hashlib.sha256()
-    for f in sorted(x for x in WEB.iterdir() if x.is_file()):
-        h.update(f.name.encode() + b"\0" + f.read_bytes())
-    return h.hexdigest()[:16]
+    return _stamp(tuple((str(f), st.st_mtime_ns, st.st_size) for f in sorted(WEB.iterdir()) if f.is_file() for st in [f.stat()]))
 
 
 def code_stamp() -> str:
     """后台程序的版本。和启动时的不一样，就是更新后还没有重新启动，页面会提醒。"""
+    return _stamp(tuple((str(f), st.st_mtime_ns, st.st_size) for f in sorted(Path(__file__).parent.glob("*.py")) for st in [f.stat()]))
+
+
+@functools.lru_cache(maxsize=4)  # 文件没动过就不用重读
+def _stamp(files: tuple) -> str:
     h = hashlib.sha256()
-    for f in sorted(Path(__file__).parent.glob("*.py")):
-        h.update(f.name.encode() + b"\0" + f.read_bytes())
+    for path, *_ in files:
+        h.update(Path(path).name.encode() + b"\0" + Path(path).read_bytes())
     return h.hexdigest()[:16]
 
 
@@ -556,6 +587,7 @@ def state(p: Project) -> dict:
 
 class _Server(ThreadingHTTPServer):
     daemon_threads = True
+    request_queue_size = 128  # 同时来的连接多于这个数，Windows 会直接拒绝
     # Windows 上允许地址复用会让两个服务同时占用同一端口，请求随机落到其中一个
     allow_reuse_address = sys.platform != "win32"
 
@@ -586,7 +618,9 @@ def serve(project_path: str | None, port: int = 8765, open_browser: bool = False
         httpd, app = make_server(project_path, 0)
     url = f"http://127.0.0.1:{app.port}/"
     print(f"ProofTeX 阅读页：{url}  （Ctrl+C 退出，仅本机可访问）", flush=True)
-    if not app.project_path:
+    if app.project_path:
+        threading.Thread(target=_warm, args=(app,), daemon=True).start()
+    else:
         print("尚未打开稿件：点页面左上角“打开稿件”，选择文件夹或导入 zip。", flush=True)
     if open_browser:
         webbrowser.open(url)
@@ -597,6 +631,19 @@ def serve(project_path: str | None, port: int = 8765, open_browser: bool = False
     finally:
         httpd.server_close()
     return 0
+
+
+def _warm(app: App) -> None:
+    """服务刚启动时，趁浏览器还没打开，把打开页面要用的先算好。"""
+    try:
+        p = app.project()
+        base, b = versions.git_state(p).get("default_base"), p.latest_build()
+        if base and b:
+            versions.compare(p, b["id"], base)
+            if view := markup.last(p, b["id"]):
+                p.places(view)
+    except Exception:  # 算不出来就算了：打开页面时会再算，并说明原因
+        pass
 
 
 def _replace(project_path: str | None, port: int) -> tuple[ThreadingHTTPServer, App] | None:

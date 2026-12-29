@@ -46,7 +46,7 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
                     raise
                 time.sleep(0.2)
         head = {"X-ProofTeX-Token": re.search(r'name="prooftex-token" content="([^"]+)"', page)[1], "Content-Type": "application/json"}
-        for f in ("app.js", "links.js", "place.js", "refs.js", "texerrors.js", "app.css", "vendor/fonts/song.woff2", "vendor/pdfjs/pdf.min.mjs", "vendor/pdfjs/cmaps/UniGB-UTF16-H.bcmap",
+        for f in ("boot.js", "app.js", "links.js", "place.js", "refs.js", "texerrors.js", "app.css", "vendor/fonts/song.woff2", "vendor/pdfjs/pdf.min.mjs", "vendor/pdfjs/cmaps/UniGB-UTF16-H.bcmap",
                   "vendor/pdfjs/standard_fonts/FoxitSerif.pfb", "vendor/pdfjs/wasm/openjpeg.wasm"):
             assert get(f"{url}static/{f}"), f
         sample = json.loads(get(url + "api/projects/sample", b"{}", head))

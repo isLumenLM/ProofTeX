@@ -7,6 +7,7 @@
   <meta name="prooftex-ui" content="__PROOFTEX_UI__">
   <meta name="prooftex-stale" content="__PROOFTEX_STALE__">
   <title>ProofTeX</title>
+  <script src="/static/boot.js"></script>
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
   <link rel="preload" as="font" type="font/woff2" href="/static/vendor/fonts/cm.woff2" crossorigin>
   <link rel="preload" as="font" type="font/woff2" href="/static/vendor/fonts/song.woff2" crossorigin>
@@ -45,7 +46,7 @@
   <header id="toolbar">
     <button type="button" id="btn-left" class="quiet icon needs-project" aria-label="显示或隐藏章节" title="显示或隐藏章节和写作进度（[）" aria-controls="left"><svg class="i"><use href="#i-left"/></svg></button>
     <button id="btn-project" type="button" class="quiet" title="打开或导入稿件" aria-haspopup="true" aria-expanded="false">
-      <svg class="seal"><use href="#seal-jiao"/></svg><span id="project-name">ProofTeX</span><svg class="i"><use href="#i-down"/></svg></button>
+      <svg class="seal"><use href="#seal-jiao"/></svg><span id="project-name"></span><svg class="i"><use href="#i-down"/></svg></button>
     <button id="btn-build" type="button" class="quiet needs-project" title="重新生成 PDF（Ctrl+S）"><svg class="i"><use href="#i-build"/></svg><span id="build-label">编译</span></button>
     <span class="grow" id="back-box"><button type="button" id="btn-back" class="quiet" title="回到跳转之前的位置（Alt+←，或鼠标的后退键）" hidden><svg class="i"><use href="#i-back"/></svg><span id="back-label"></span></button></span>
     <span class="group needs-project" id="nav-box">

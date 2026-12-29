@@ -6,6 +6,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from prooftex import vcs, versions
 from prooftex.errors import ProofTeXError
@@ -147,6 +148,12 @@ class GitTest(_Env):
         self.assertEqual((hs[0]["old_text"], hs[0]["new_text"], hs[0]["new_char"]), ("b\n", "B\n", 2))
         # 只有行尾不同（Windows 检出为 CRLF）不算改动
         self.assertEqual(vcs.compare(root, sha, {"main.tex": b"a\r\nb\r\nc\r\nd\r\n"}), [])
+        # 只问是不是一样时，结果要和逐处比较一致
+        (root / "main.tex").unlink()
+        for now in ({"main.tex": b"a\nb\nc\nd\n"}, {"main.tex": b"a\r\nb\r\nc\r\nd\r\n"}, {"main.tex": b"a\nb\nc\nd"}, {"main.tex": b"a\nb\nc\nd\n\n"}, {"main.tex": b"a\nb\nd\n"},
+                    {"main.tex": b"a\nb\nc\nd\n", "new.tex": b""}, {"main.tex": b"a\nb\nc\nd\n", "new.tex": b"x"}, {"main.tex": b"a\nb\nc\nd\n", "fig.pdf": b"x"}, {}, {"main.tex": b""}):
+            self.assertEqual(vcs.same(root, sha, now), not vcs.compare(root, sha, now), now)
+        self.assertTrue(vcs.same(root, sha, {"main.tex": b"a\nb\nc\nd"}))
 
     def test_commit_when_build_ignored(self):
         root = self.tmp / "q"
@@ -159,6 +166,51 @@ class GitTest(_Env):
         self.assertEqual(vcs.dirty_files(root, "build"), ["main.tex"])
         vcs.commit(root, "build", "v2")
         self.assertEqual(sorted(git(root, "ls-files").split()), [".gitignore", "main.tex"])
+
+    def test_git_is_not_asked_again_when_nothing_changed(self):
+        """界面每几秒查询一次：稿件没动过就不启动 git；动了任何一处，马上看得出来。"""
+        root = self.tmp / "repo" / "paper"
+        self.write(root / "main.tex", "a\n")
+        self.write(root / "figs" / "old.tex", "x\n")
+        self.write(root / "build" / "main.log", "1\n")
+        self.write(root.parent / "shared" / "refs.bib", "@a\n")
+        git(root.parent, "init", "-q")
+        git(root.parent, "add", "-A")
+        git(root.parent, "commit", "-qm", "v1")
+        extra, past = ("../shared/refs.bib",), time.time() - 60
+
+        def settle():  # 刚改过的文件不算数：当作一分钟前改的
+            for f in [*root.parent.rglob("*"), root.parent / ".git" / "index"]:
+                if f.is_file():
+                    os.utime(f, (past, past))
+
+        def now():
+            asked.clear()
+            return vcs.dirty_now(root, "build", extra), len(asked)
+        asked, real = [], vcs._run
+        with mock.patch.object(vcs, "_run", side_effect=lambda r, *a, **k: (asked.append(a), real(r, *a, **k))[1]):
+            settle()
+            self.assertEqual(now()[0], [])
+            self.assertEqual(now(), ([], 0))
+            self.write(root / "build" / "main.log", "22\n")  # 编译输出不算
+            self.assertEqual(now(), ([], 0))
+            self.write(root / "main.tex", "b\n")
+            self.assertEqual([now()[0], now()[1] > 0], [["main.tex"], True])  # 刚写过的，过一会儿才作数
+            for change, want in (
+                    (lambda: self.write(root / "main.tex", "ab\n"), ["main.tex"]),
+                    (lambda: self.write(root / "figs" / "new.tex", "y\n"), ["figs/new.tex", "main.tex"]),
+                    (lambda: (root / "figs" / "old.tex").unlink(), ["figs/new.tex", "figs/old.tex", "main.tex"]),
+                    (lambda: self.write(root.parent / ".gitignore", "new.tex\n"), ["figs/old.tex", "main.tex"]),
+                    (lambda: self.write(root.parent / "shared" / "refs.bib", "@ab\n"), ["../shared/refs.bib", "figs/old.tex", "main.tex"]),
+                    (lambda: (git(root.parent, "add", "-A"), git(root.parent, "commit", "-qm", "v2")), [])):
+                change()
+                files, n = now()
+                self.assertEqual((sorted(files), n > 0), (want, True))
+                settle()
+                self.assertEqual(sorted(now()[0]), want)
+                self.assertEqual((sorted(now()[0]), now()[1]), (want, 0))
+            with mock.patch.object(vcs, "RECHECK", -1):  # 隔一阵总要问一次
+                self.assertGreater(now()[1], 0)
 
     def test_not_a_repo(self):
         root = self.tmp / "plain"

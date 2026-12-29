@@ -170,7 +170,37 @@ class ServerTest(unittest.TestCase):
         r, body = self.req("GET", "/static/vendor/fonts/cm.woff2", token=False)
         self.assertEqual((r.status, r.getheader("Content-Type"), r.getheader("Cache-Control")), (200, "font/woff2", "max-age=3600"))
         self.assertTrue(body.startswith(b"wOF2"))
-        self.assertEqual(self.req("GET", "/static/app.js", token=False)[0].getheader("Cache-Control"), "no-store")  # 界面脚本每次都读最新的
+
+    def test_scripts_are_checked_not_resent(self):
+        """界面脚本每次都问一声变了没有：没变只回一句，变了马上拿到新的。"""
+        r, body = self.req("GET", "/static/place.js", token=False)
+        self.assertEqual((r.status, r.getheader("Cache-Control")), (200, "no-cache"))
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        self.addCleanup(c.close)
+        for tag, want in ((r.getheader("ETag"), (304, b"")), ('"旧的"'.encode().decode("latin-1"), (200, body)), (r.getheader("ETag"), (304, b""))):
+            c.request("GET", "/static/place.js", headers={"Host": f"127.0.0.1:{self.port}", "If-None-Match": tag})
+            q = c.getresponse()
+            self.assertEqual((q.status, q.read()), want)
+
+    def test_connection_is_reused(self):
+        """一个连接接着用；没读的正文不会被当成下一个请求。"""
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        self.addCleanup(c.close)
+        host, token = {"Host": f"127.0.0.1:{self.port}"}, {"X-ProofTeX-Token": self.app.token}
+        def ask(method, path, body=None, headers=()):
+            c.request(method, path, body, {**host, **dict(headers)})
+            r = c.getresponse()
+            return r.status, r.read(), c.sock
+        first = ask("GET", "/")[2]
+        sneak = f"GET /api/state HTTP/1.1\r\nHost: 127.0.0.1:{self.port}\r\nX-ProofTeX-Token: {self.app.token}\r\n\r\n".encode()
+        for method, path, body, headers, want in (
+                ("POST", "/api/build", sneak, (), 401), ("POST", "/api/nothing", sneak, {**token, "Origin": "https://evil.example"}, 403),
+                ("OPTIONS", "/api/state", None, (), 403), ("GET", "/static/nothing.js", None, (), 404), ("GET", "/api/state", None, token, 200)):
+            status, data, sock = ask(method, path, body, headers)
+            self.assertEqual((status, sock), (want, first), path)
+        self.assertEqual(json.loads(data)["ok"], True)
+        status, _, sock = ask("POST", "/api/comments", b"x" * ((1 << 20) + 1), token)  # 太大的不读，回完就断开
+        self.assertEqual((status, sock), (400, None))
 
     def test_browse_folders(self):
         from urllib.parse import quote

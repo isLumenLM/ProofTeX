@@ -1015,6 +1015,22 @@ out.close()`, path.join(REPO, "prooftex", "sample"), zipPath], { encoding: "utf-
   const refused = pageErrors.findIndex((e) => e.includes("/api/build") && e.includes("400")); // 晚到的编译请求被拒绝，浏览器会记一条
   check(refused >= 0, "切换后才到的请求被拒绝，不会用在另一份稿件上");
   if (refused >= 0) pageErrors.splice(refused, 1);
+  const two = path.join(paper2, "main.tex");
+  fs.writeFileSync(two, fs.readFileSync(two, "utf-8").replace(/\\documentclass\[/, "\\documentclass[twocolumn,"));
+  const said = await cdp.find("The improvement is consistent");
+  await cdp.drag(said.start, said.end);
+  await cdp.waitFor(`!document.getElementById("composer").hidden`, 5000, "批注框");
+  await cdp.type("#composer-body", "切换稿件之后还在");
+  await cdp.click("#composer button[type=submit]");
+  await cdp.waitFor(`document.getElementById("comment-list").textContent.includes("切换稿件之后还在")`, 10000, "保存批注");
+  await cdp.eval(`(() => { document.getElementById("btn-project").click(); })()`);
+  const go = (name) => cdp.eval(`(async () => { for (let i = 0; i < 60; i++) { const b = [...document.querySelectorAll("#pm-list button")].find((x) => x.textContent.startsWith(${JSON.stringify(name)})); if (b) return b.click(); await new Promise((r) => setTimeout(r, 50)); } })()`);
+  await go("paper2");
+  await cdp.waitFor(`${opened("paper2")} && document.getElementById("pages").classList.contains("two-sides")`, 90000, "双栏稿编译好");
+  await cdp.eval(`document.getElementById("btn-project").click()`);
+  await go("unzipped");
+  const home = await cdp.waitFor(`${opened("unzipped")} && document.querySelector(".balloon")?.textContent.includes("切换稿件之后还在")`, 15000, "切回单栏稿").catch(() => false);
+  check(home && await cdp.eval(`document.querySelectorAll(".leaving, #pages.arrive").length === 0 || new Promise((r) => setTimeout(() => r(!document.querySelector(".leaving, #pages.arrive")), 600))`), "从双栏稿切回有批注的稿件，照常打开");
 
   step("全部稿件");
   await cdp.eval(`(() => { const f = window.fetch; window.fetch = (u, o) => String(u).startsWith("/api/papers") ? Promise.resolve(new Response(JSON.stringify({ ok: false, error: { code: "not_found", message: "不存在" } }), { status: 404, headers: { "Content-Type": "application/json" } })) : f(u, o); window.realFetch = f; })()`);
@@ -1072,6 +1088,21 @@ out.close()`, path.join(REPO, "prooftex", "sample"), zipPath], { encoding: "utf-
   await sleep(2500);
   await cdp.shot("13-welcome");
   check(await cdp.eval(`document.querySelector("main").hidden`), "没有打开稿件时显示欢迎页");
+
+  step("有脚本没能载入");
+  let loads = 0;
+  const quiet = pageErrors.length;
+  cdp.handlers.push((m) => { if (m.method === "Page.loadEventFired") loads++; });
+  await cdp.send("Network.enable");
+  await cdp.send("Network.setBlockedURLs", { urls: ["*/static/lines.js"] });
+  await cdp.send("Page.navigate", { url: `http://127.0.0.1:${PORT}/` });
+  await cdp.waitFor(`document.getElementById("empty").textContent.includes("没有加载完整")`, 15000, "说明页面没有加载完整");
+  check(loads === 2 && await cdp.eval(`!document.getElementById("empty").hidden`), "有脚本没能载入时，先自己再试一次，还不行就写明", loads);
+  await cdp.shot("13-broken");
+  await cdp.send("Network.setBlockedURLs", { urls: [] });
+  pageErrors.splice(quiet); // 浏览器自己记录的载入失败
+  await cdp.click("#empty button");
+  check(await cdp.waitFor(`document.querySelector(".page[data-rendered]") && document.getElementById("empty").hidden`, 20000, "重新加载").catch(() => false), "点“重新加载”就恢复");
 
   noErrors();
 }

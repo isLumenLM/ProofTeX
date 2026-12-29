@@ -30,10 +30,12 @@ export async function api(path, body) {
   return request(path, opts);
 }
 
+let early = window.early; // 页面一打开就去要的状态，见 boot.js
 export async function request(path, opts, retried = false) {
   let res;
   try {
-    res = await fetch(path, opts);
+    if (path === "/api/state") { res = await early; early = null; }
+    res ||= await fetch(path, opts);
   } catch {
     throw Object.assign(new Error("连接不上本机的 ProofTeX 服务"), { code: "offline" });
   }

@@ -85,13 +85,15 @@ def _ignored(root: Path) -> bool:
     return code == 0 and not _run(root, "ls-files", "--", ".", check=False)[1].strip()
 
 
+def _git_dir(top: Path) -> Path:
+    d = top / ".git"
+    return (top / d.read_text(encoding="utf-8").partition("gitdir:")[2].strip()).resolve() if d.is_file() else d  # 工作树、子模块
+
+
 def _head(root: Path) -> str | None:
     """现在是哪个提交。直接读仓库里的文件：界面每几秒查询一次，而 Windows 上启动一次 git 要几十毫秒。读不出来时返回 None。"""
-    top = repo_root(root)
     try:
-        d = top / ".git"
-        if d.is_file():  # 工作树、子模块
-            d = (top / d.read_text(encoding="utf-8").partition("gitdir:")[2].strip()).resolve()
+        d = _git_dir(repo_root(root))
         ref = (d / "HEAD").read_text(encoding="utf-8").strip()
         if ref.startswith("ref:"):
             name, common = ref[4:].strip(), d / "commondir"
@@ -178,6 +180,62 @@ def dirty_files(root: Path, out_dir: str, extra=()) -> list[str]:
     return files
 
 
+MANY = 5000  # 文件再多，自己看一遍就不比问 git 快了
+FRESH = 2.5  # 秒。刚改过的文件，修改时间可能分不出先后（FAT 只精确到两秒）
+RECHECK = 60  # 秒。有些东西不在这几处，如用户自己的忽略规则
+_seen: dict[tuple, tuple] = {}  # (稿件目录, 输出目录, 附加路径) → (什么时候问的, 当时的样子, 没存进版本的文件)
+
+
+def _looks(root: Path, out_dir: str, extra) -> tuple | None:
+    """git status 的结果由什么决定：现在的提交、索引、忽略规则，和稿件里每个文件的修改时间与大小。说不准时返回 None。"""
+    top, head, full = repo_root(root), _head(root), root.resolve()
+    if top is None or head is None:
+        return None
+    skip, out, newest = _skip(out_dir) and os.path.normcase(full / out_dir), [head], 0.0
+
+    def add(path, st) -> None:
+        nonlocal newest
+        newest = max(newest, st.st_mtime)
+        out.append((str(path), st.st_mtime_ns, st.st_size, st.st_mode))
+    git = _git_dir(top)
+    rules = [d / ".gitignore" for d in (full, *full.parents) if d.is_relative_to(top.resolve())]
+    for f in (git / "index", git / "info" / "exclude", git / "config", *rules):
+        try:
+            add(f, f.stat())
+        except OSError:
+            out.append(str(f))
+    todo = [full, *((full / e).resolve() for e in _specs(root, extra)[1:])]
+    while todo:
+        d = todo.pop()
+        try:
+            if not d.is_dir():
+                add(d, d.stat())
+                continue
+            with os.scandir(d) as it:
+                for e in it:
+                    if e.is_dir(follow_symlinks=False):
+                        if e.name != ".git" and os.path.normcase(e.path) != skip:
+                            todo.append(Path(e.path))
+                    else:
+                        add(e.path, e.stat(follow_symlinks=False))
+                    if len(out) > MANY:
+                        return None
+        except OSError:
+            return None
+    return tuple(out) if time.time() - newest > FRESH else None
+
+
+def dirty_now(root: Path, out_dir: str, extra=()) -> list[str]:
+    """同 dirty_files，给界面用：每几秒查询一次，稿件没动过就沿用上次的结果，不启动 git。"""
+    key, now = (str(root), out_dir, tuple(extra or ())), time.monotonic()
+    looks, hit = _looks(root, out_dir, extra), _seen.get(key)
+    if looks and hit and hit[1] == looks and now - hit[0] < RECHECK:
+        return list(hit[2])
+    files = dirty_files(root, out_dir, extra)
+    _seen[key] = (now, looks, files)
+    return list(files)
+
+
 def info(root: Path, out_dir: str, extra=()) -> dict:
     top = repo_root(root)
     if top is None:
@@ -191,7 +249,7 @@ def info(root: Path, out_dir: str, extra=()) -> dict:
     return {"enabled": True, "repo": str(top), "prefix": "" if prefix == "." else prefix,
             "extra": specs[1:], "extra_outside_repo": [e for e in extra if e.rstrip("/") not in specs],
             "head": commits[0]["sha"] if commits else None, "commits": commits,
-            "dirty": dirty_files(root, out_dir, extra) if commits else []}
+            "dirty": dirty_now(root, out_dir, extra) if commits else []}
 
 
 def files_at(root: Path, sha: str, extra=()) -> list[str]:
@@ -441,6 +499,21 @@ def restore_edits(new: str, hunks: list[dict]) -> list[tuple[int, int, str, str]
                 text = nl + text
         out.append((l0, l1, expect, text))
     return out
+
+
+def same(root: Path, base: str, current: dict[str, bytes], extra=()) -> bool:
+    """某个提交和当前源码是不是一样，结果同 not compare(…)，但不必逐字去比：长稿比一次要几百毫秒。"""
+    files = set(files_at(root, base, extra))
+    olds = load(root, base, [f for f in files if f.lower().endswith(TEXT_EXT)])
+    lines = lambda b: [x.rstrip("\r\n") for x in (b or b"").decode("utf-8", errors="replace").splitlines(keepends=True)]
+    for rel in files | set(current):
+        old, new = olds.get(rel), current.get(rel)
+        if not rel.lower().endswith(TEXT_EXT) or old == new:
+            continue
+        changed = not (root / rel).exists() if new is None else lines(old) != lines(new)
+        if changed:
+            return False
+    return True
 
 
 def compare(root: Path, base: str, current: dict[str, bytes], extra=(), whole: bool = False) -> list[dict]:

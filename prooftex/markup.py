@@ -300,6 +300,12 @@ def make(p, build_id: int, base: str, keep: list[str]) -> dict:
     return {"view": view, "pos": json.loads(f["json"].read_text(encoding="utf-8"))["pos"]}
 
 
+def last(p, build_id: int) -> str | None:
+    """这次编译最近看过的修订稿。"""
+    used = max(p._build_dir(build_id).glob("rev-*.json"), key=lambda f: f.stat().st_mtime, default=None)
+    return used and f"{build_id}-{used.stem[4:]}"
+
+
 def _prune(d: Path, keep: int) -> None:
     for j in sorted(d.glob("rev-*.json"), key=lambda x: x.stat().st_mtime, reverse=True)[keep:]:
         for x in ("pdf", "synctex.gz", "json"):

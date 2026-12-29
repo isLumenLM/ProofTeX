@@ -15,7 +15,7 @@ import * as find from "/static/find.js";
 import * as fulltext from "/static/fulltext.js";
 import { plainly } from "/static/texerrors.js";
 import { allMatches, restOnPage, squash, tidy, withGaps } from "/static/text.js";
-import { $, TOKEN, api, ask, el, fail, fill, fmtSeconds, fmtTime, hideToast, icon, prose, request, seal, setPaper, showStale, store, toast, uid, undoing, vanish } from "/static/util.js";
+import { $, TOKEN, api, ask, el, fail, fill, fmtSeconds, fmtTime, hideToast, icon, prose, px, request, seal, setPaper, showStale, store, toast, uid, undoing, vanish } from "/static/util.js";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = "/static/vendor/pdfjs/pdf.worker.min.mjs";
 
@@ -133,6 +133,7 @@ const hold = () => writing() || !!ui.draft || (!!ui.commenting && !$("chg-pop").
 /** 刚放弃的批注还能撤销：页面不动，撤销时才回得到原处。 */
 const shelved = () => !!ui.shelf && undoing.run === ui.shelf && !$("toast").hidden;
 const PLAIN_AFTER = 800; // 修订稿超过这么久（毫秒）还没排好，就先显示普通 PDF
+const AT_ONCE = 300; // 刚打开稿件时，只等这么久：以前排好过的很快就能拿到，直接打开它，免得先画一遍普通的再换
 
 function diffNode(h) {
   const box = el("div", { class: "diff" }), raw = [h.old_text || "", h.new_text || ""], nice = raw.map((s) => plainTex(s, sameRefs(...raw)));
@@ -229,8 +230,12 @@ async function syncView() {
   $("empty").hidden = true;
   if (!ui.docKey) showEmpty("正在打开", "", null, true);
   const root = ui.projectRoot;
-  const compared = ensureCompare(); // 与载入页面同时进行；第一次打开时先显示论文，标记随后补上
-  if (!ui.docKey) await loadPdf(b.id);
+  const compared = ensureCompare();
+  if (!ui.docKey) {
+    const made = await Promise.race([compared.then(() => ensureMarkup(b.id)), new Promise((r) => setTimeout(r, AT_ONCE, null))]);
+    if (root !== ui.projectRoot || b.id !== ui.state.shown_build?.id) return;
+    await loadPdf(b.id, made?.view ? made : null);
+  }
   await compared;
   if (root !== ui.projectRoot || b.id !== ui.state.shown_build?.id) return; // 等待期间切换了稿件或有了新编译，由新的刷新接手
   if (ui.docKey?.startsWith(`${b.id}:`)) renderOverlays([]);
@@ -320,12 +325,14 @@ function catchUp() {
 }
 
 function showEmpty(title, text = "", action = null, busy = false) {
+  putAway();
   $("pages").replaceChildren();
   ui.pages = [];
   ui.docKey = null;
   ui.loaded = null;
   document.body.dataset.build = "";
   $("empty").hidden = false;
+  $("empty").classList.toggle("busy", busy);
   $("empty").replaceChildren(...[busy ? el("div", { class: "spinner" }) : null, el("strong", { text: title }), text ? el("span", { text }) : null,
     action ? el("button", { type: "button", text: action[0], onclick: action[1] }) : null].filter(Boolean));
 }
@@ -497,8 +504,15 @@ async function waitCompare() {
 }
 
 // ---------- PDF ----------
+/** 解析 PDF 的后台线程：页面一打开就启动，换稿件、换修订稿时接着用。 */
+let engine = null;
+function pdfEngine() {
+  if (!engine || engine.destroyed) (engine = new pdfjsLib.PDFWorker()).promise.catch(() => {});
+  return engine;
+}
+pdfEngine();
 const pdfTask = (data) => pdfjsLib.getDocument({
-  data, isEvalSupported: false, enableXfa: false,
+  data, worker: pdfEngine(), isEvalSupported: false, enableXfa: false,
   cMapUrl: "/static/vendor/pdfjs/cmaps/", cMapPacked: true,
   standardFontDataUrl: "/static/vendor/pdfjs/standard_fonts/", wasmUrl: "/static/vendor/pdfjs/wasm/",
 });
@@ -603,8 +617,8 @@ function sizePage(p, live = false) {
 
 /** 只在换了 PDF 时重建页面。画好之前，页面和各处状态都还是旧的那份，期间照常能选字。返回 true 表示已换上，"held" 表示作者正在操作、没有换。 */
 async function layoutPages(next) {
-  const seq = ++ui.layoutSeq, { doc, key } = next, infos = [];
-  for (let n = 1; n <= doc.numPages; n++) infos.push(newPage(n, await doc.getPage(n)));
+  const seq = ++ui.layoutSeq, { doc, key } = next;
+  const infos = await Promise.all(Array.from({ length: doc.numPages }, async (_, i) => newPage(i + 1, await doc.getPage(i + 1))));
   const probe = infos.length > 2 ? infos.slice(1, 3) : infos; // 首页常常只有题名和摘要
   await Promise.all(probe.map(sideLines));
   ui.twoColumn = twoColumns(probe.flatMap((p) => p.side));
@@ -626,6 +640,7 @@ async function layoutPages(next) {
   const refocus = focusMark(), shown = old.filter((p) => p.paintedAt && onScreen(p));
   for (const p of infos) if (p.scale !== ui.scale) sizePage(p); // 画的时候又缩放了
   $("pages").replaceChildren(...infos.map((p) => p.row));
+  if (!old.length) arrive();
   restorePos(at);
   for (const p of infos) ui.observer.observe(p.el);
   hideChangePop();
@@ -653,6 +668,24 @@ function dissolve(old) {
     now.el.append(p.canvas);
     vanish(p.canvas);
   }
+}
+
+/** 刚打开的论文淡入。 */
+function arrive() {
+  const box = $("pages");
+  box.classList.add("arrive");
+  Promise.allSettled(box.getAnimations().map((a) => a.finished)).then(() => box.classList.remove("arrive"));
+}
+
+/** 换另一份稿件时，桌上的纸在原处淡出，不是一下子没了。 */
+function putAway() {
+  const shown = calm.matches ? [] : ui.pages.filter((p) => p.paintedAt && onScreen(p)), v = $("viewer").getBoundingClientRect();
+  if (!shown.length) return;
+  const at = shown.map((p) => p.el.getBoundingClientRect()), desk = el("div", { class: "leaving" });
+  shown.forEach((p, i) => Object.assign(p.el.style, px({ left: at[i].left - v.left, top: at[i].top - v.top })));
+  desk.append(...shown.map((p) => p.el));
+  $("viewer").append(desk);
+  vanish(desk);
 }
 
 const onScreen = (p, more = 0) => {
@@ -821,8 +854,9 @@ function currentPage() {
 }
 
 function updatePageLabel() {
+  if (!ui.pages.length) return;
   if (document.activeElement !== $("page-input")) $("page-input").value = currentPage()?.num ?? 1;
-  $("page-total").textContent = `/ ${ui.pages.length || 1} 页`;
+  $("page-total").textContent = `/ ${ui.pages.length} 页`;
   showSection();
 }
 
@@ -1379,7 +1413,7 @@ function startOf(x) {
   if (!a?.page || !a.rects?.length) return null;
   const own = textAt(a.page), next = textAt(a.page + 1), had = starts.get(a);
   if (had?.own === own && had.next === next) return had;
-  const order = (r, ls) => (ls ? rank(ls, r) : (ui.twoColumn && r[0] > ui.pages[0].size[0] * 0.48 ? 1e4 : 0) + r[1]);
+  const order = (r, ls) => (ls ? rank(ls, r) : (ui.twoColumn && r[0] > ui.pages[0]?.size[0] * 0.48 ? 1e4 : 0) + r[1]);
   const rect = a.rects.reduce((p, r) => (order(r, own) < order(p, own) ? r : p)), at = { own, next, page: a.page, rect, n: order(rect, own) };
   if (a === x.anchor && a.kind !== "region" && own && textNow(a)) {
     const near = own.filter((l) => a.rects.some((r) => l.y1 > r[1] - 1 && l.y0 < r[3] + 1 && l.x1 > r[0] - 6 && l.x0 < r[2] + 6)), want = textNow(a);
@@ -3588,7 +3622,7 @@ function resetForProject(project) {
   if (ui.building) buildDone(); // 原来那份还在后台编译，编完存在它自己那里
   setPaper(project?.root || null);
   ui.resume = project ? store.get(`at:${project.root}`) : null; // 上次读到哪里
-  Object.assign(ui, { projectRoot: project?.root || null, cmp: null, base: null, docKey: null, pagesKey: null, view: null, viewPos: null, rev: null, loaded: null, active: null, only: { kind: null, section: null }, editing: null, responding: null, placing: null, reviewOnly: false, commenting: null, deferred: false, autoTries: 0, autoBuilt: null,
+  Object.assign(ui, { projectRoot: project?.root || null, cmp: null, base: null, docKey: null, pagesKey: null, view: null, viewPos: null, rev: null, loaded: null, active: null, only: { kind: null, section: null }, editing: null, responding: null, placing: null, reviewOnly: false, commenting: null, deferred: false, autoTries: 0, autoBuilt: null, twoColumn: false,
     kept: new Set(project ? store.get(`kept:${project.root}`, []) : []) });
   ui.drafts.clear();
   $("general-body").value = "";
@@ -3598,9 +3632,11 @@ function resetForProject(project) {
   hideChangePop();
   hideToast();
   closeFind();
+  putAway();
   ui.pages = [];
   noteAt.clear();
   $("pages").replaceChildren();
+  $("ruler").replaceChildren();
   $("editor").hidden = true;
   Object.assign(ui, { progress: null, outline: [], secAt: null, secPin: null });
   renderOutline();
@@ -4400,8 +4436,9 @@ fulltext.init({ ui, pageLines, sentenceRects, goTo, currentPage, redraw: renderO
 applyTheme();
 setTab("comments");
 setInterval(tick, 500);
-api("/api/projects").then(({ version }) => { $("about").textContent = `ProofTeX ${version}`; }).catch(() => {});
+setTimeout(() => api("/api/projects").then(({ version }) => { $("about").textContent = `ProofTeX ${version}`; }).catch(() => {}), 2000); // 不急，先让论文出来
 showStale();
+window.booted = true;
 refresh(true).catch((e) => showEmpty("没能打开稿件", e.message, ["重试", () => location.reload()]));
 /** 后台有变化（AI 进度、别处的修改）时自动更新；连接断了就每秒试一次。 */
 function beat() {

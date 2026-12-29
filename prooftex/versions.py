@@ -17,6 +17,7 @@ from prooftex.synctex import pieces
 
 _lock = threading.Lock()
 _match_cache: dict[tuple, bool] = {}
+_hunk_lock = threading.Lock()
 _hunk_cache: dict[tuple, bytes] = {}
 
 
@@ -69,7 +70,7 @@ def _matching_commit(p, b, commits: list[dict], extra=(), depth: int = 5) -> int
     """编译所用源码与哪个版本一致（只看最近几个版本）。"""
     src = build_sources(p, b)
     for i, c in enumerate(commits[:depth]):
-        if not vcs.compare(p.root, c["sha"], src, extra):
+        if vcs.same(p.root, c["sha"], src, extra):
             return i
     return None
 
@@ -154,16 +155,14 @@ def compare(p, build_id: int | None, base: str) -> dict:
 def _hunks(p, b, sha: str, extra) -> list[dict]:
     """这次编译相对某个版本改了哪里。两边的内容都不会再变，算过就记下来：排修订稿、保留、撤回时都要用。"""
     key = (str(p.root), b["id"], b["finished_at"], sha, tuple(extra))
-    with _lock:
+    with _hunk_lock:  # 同时有几处要用时，只算一遍
         known = _hunk_cache.get(key)
-    if known is None:
-        sources = build_sources(p, b)
-        hunks = vcs.compare(p.root, sha, sources, extra)
-        _positions(p, b, hunks)
-        kinds.annotate(p.config().main, sources, hunks)
-        known = pickle.dumps(hunks)
-        with _lock:
-            _hunk_cache[key] = known
+        if known is None:
+            sources = build_sources(p, b)
+            hunks = vcs.compare(p.root, sha, sources, extra)
+            _positions(p, b, hunks)
+            kinds.annotate(p.config().main, sources, hunks)
+            known = _hunk_cache[key] = pickle.dumps(hunks)
             for k in list(_hunk_cache)[:-8]:
                 del _hunk_cache[k]
     return pickle.loads(known)
