@@ -325,6 +325,8 @@ svg.leaders { position: absolute; left: 0; top: 0; width: 100%; height: 100%; po
 .link-to { position: absolute; border-radius: 2px; background: rgba(23, 83, 111, .13); animation: dissolve .16s reverse both; }
 #peek { position: absolute; z-index: 14; overflow: hidden; border-radius: 2px; background: #fff; color: #15201e; box-shadow: var(--cast); pointer-events: none; animation: slip .14s var(--ease); }
 #peek canvas { display: block; margin-top: 6px; } /* 紧挨着前后几行裁下来的，上面也留一点白 */
+.spoken.to { cursor: pointer; border-radius: 2px; text-decoration: underline dotted 1.5px color-mix(in srgb, currentColor 45%, transparent); text-underline-offset: 4px; } /* 批注、回复里提到的“图 2” */
+.spoken.to:hover { background: var(--ink-soft); text-decoration-color: currentColor; }
 #peek .where { display: block; padding: 0 11px 7px; color: #465752; font: 13.5px/1.3 var(--song); text-align: right; }
 #peek .peek-url { display: block; max-width: 520px; padding: 9px 12px 4px; font: 13px/1.5 var(--mono); overflow-wrap: anywhere; }
 #peek .peek-url + .where { text-align: left; padding-left: 12px; }

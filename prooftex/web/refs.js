@@ -4,7 +4,7 @@ import { excerpt } from "./links.js";
 
 /** 每一类的叫法：[西文, 中文]。正文里提到的、图注和定理开头写着的，都按这个认。 */
 const WORDS = {
-  figure: ["fig(?:ure)?s?", "图"], table: ["tab(?:le)?s?", "表"], algorithm: ["alg(?:o(?:rithm)?)?s?", "算法"], equation: ["eq(?:n|uation)?s?", "公式|式"],
+  figure: ["fig(?:ure)?s?", "图"], table: ["tab(?:le)?s?", "表"], algorithm: ["alg(?:o(?:rithm)?)?s?", "算法"], equation: ["eq(?:n|uation)?s?", "公式|方程|式子|式"],
   section: ["(?:sub)*sect?(?:ion)?s?|chap(?:ter)?s?|append(?:ix|ices)", "附录|§§?"], theorem: ["th(?:eore)?ms?", "定理"], lemma: ["lem(?:ma)?s?", "引理"],
   proposition: ["prop(?:osition)?s?", "命题"], corollary: ["cor(?:ollar(?:y|ies))?", "推论"], definition: ["def(?:inition)?s?", "定义"],
   assumption: ["assumptions?", "假设"], remark: ["remarks?", "注"], example: ["examples?", "例"],
@@ -21,9 +21,16 @@ const MORE = /\s*(?:,\s*(?:and|&)|[,，、&–—~～-]|and|or|to|和|与|及|�
 const ELSEWHERE = /^\s*(?:of|in|from)\s+(?:\[|refs?\b|\p{Lu}[\p{L}'’-]+\s+(?:et\s+al|and|\())/iu; // “Fig. 3 of [12]”是别人论文里的图
 const CITED = /\[(\s*\d{1,3}(?:\s*[,;–—-]\s*\d{1,3})*)\s*(?:,\s*[A-Za-z§][^[\]]{0,40})?\]/g;
 const BARE = /(?:\b(?:in|by|of|from|to|see|using|with|via|into|and|or|than|on|under|solving|combining|satisf(?:y|ies))\s+|[由见将把从对用在与和及按]\s*)\(((?:[A-Z]\.?)?\d{1,3}(?:[.-]\d+)*[a-z]?)\)/gi; // \eqref 只排出 (2)
-const NODE = /第\s*((?:[A-Z]\.?)?\d+(?:\.\d+)*)\s*[节章]/g;
+const NODE = /第\s*((?:[A-Z]\.?)?\d+(?:\.\d+)*|[一二三四五六七八九]?十?[一二三四五六七八九]?(?<=[一二三四五六七八九十]))\s*[节章]/g;
+const PAGE = /第\s*(\d{1,3})\s*页|(?<![\p{L}\d])(?:pages?|pp?\.)\s*(\d{1,3})(?![\d\p{L}])/giu;
 const NAME = String.raw`\p{Lu}[\p{L}\p{Sk}'’-]+`, YEAR = String.raw`(?:19|20)\d{2}[a-z]?`;
 const DATED = new RegExp(`(${NAME})(?:\\s+(?:(?:and|&)\\s+(${NAME})|(et\\s+al\\.?)))?(?:[’']s)?\\s*,?\\s*[(\\[]?\\s*(${YEAR}(?:\\s*,\\s*(?:${YEAR}|[a-z]\\b))*)`, "gu");
+
+const HANZI = "〇一二三四五六七八九";
+/** 第十二节 → 12 */
+const digits = (s) => { const [a, b] = s.includes("十") ? s.split("十") : ["", s]; return /\d/.test(s) ? s : String((s.includes("十") ? (HANZI.indexOf(a || "一") * 10) : 0) + (b ? HANZI.indexOf(b) : 0)); };
+/** 3 → III：IEEE 的章节和表用罗马数字，说的时候常写成 3 */
+const roman = (n) => (/^\d+$/.test(n) && n > 0 && n < 40 ? "X".repeat(n / 10) + ["", "I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX"][n % 10] : n);
 
 /** 一段文字里提到的编号：[{ kind, num, from, to }]。kind 为 cite（编号制的文献）、by（作者年份制）或 WORDS 里的一类。
  *  cite 带 all：同一个方括号里的全部编号；by 带 who、many：写出来的作者，是不是还有别人。 */
@@ -42,7 +49,7 @@ export function mentions(text) {
       from = at = MORE.lastIndex;
     }
   }
-  for (const m of text.matchAll(NODE)) add("section", m[1], m.index, m.index + m[0].length);
+  for (const m of text.matchAll(NODE)) add("section", digits(m[1]), m.index, m.index + m[0].length);
   for (const m of text.matchAll(CITED)) {
     const all = m[1].match(/\d+/g);
     for (const d of m[1].matchAll(/\d+/g)) add("cite", d[0], m.index + 1 + d.index, m.index + 1 + d.index + d[0].length, { all });
@@ -56,6 +63,13 @@ export function mentions(text) {
       add("by", year, k ? base + y.index : m.index, base + y.index + y[0].length + (/[([]/.test(m[0]) && /^[)\]]/.test(text.slice(base + y.index + y[0].length)) ? 1 : 0), more); // Doe (2020)
     });
   }
+  return out.sort((a, b) => a.from - b.from);
+}
+
+/** 批注和回复里提到的：还有“第 3 页”，指 PDF 的第几页。 */
+export function spoken(text) {
+  const out = mentions(text);
+  for (const m of text.matchAll(PAGE)) if (!out.some((q) => q.from < m.index + m[0].length && q.to > m.index)) out.push({ kind: "page", num: m[1] || m[2], from: m.index, to: m.index + m[0].length });
   return out.sort((a, b) => a.from - b.from);
 }
 
@@ -152,7 +166,7 @@ export function whereTo({ kind, num, all, who, many }, { at, list }) {
     return hits.filter((h) => h.k < least + 3).sort((a, b) => (many ? b.names - a.names : a.names - b.names))[0]?.e || null; // “et al.”的作者多，名单长
   }
   if (all && !all.every((n) => at.has(`cite ${n}`))) return null; // [0, 1] 是区间
-  return [num, num.replace(/[a-z]$/, ""), num.split("-")[0]].map((n) => at.get(`${kind} ${n}`)).find(Boolean) || null; // 图 3a 看图 3
+  return [num, num.replace(/[a-z]$/, ""), num.split("-")[0], roman(num)].map((n) => at.get(`${kind} ${n}`)).find(Boolean) || null; // 图 3a 看图 3
 }
 
 /** 参考文献这一栏里的字、图注开头自己的编号，不算提到。 */

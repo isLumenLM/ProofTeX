@@ -10,7 +10,7 @@ import { FORMULA, findSentence, groupLines, linkLines, nearestBox, paragraphAt, 
 import { changesFor, handledIds } from "/static/link.js";
 import { destPoint, excerpt, linkAreas } from "/static/links.js";
 import { mentions, rank, rankBelow, startOn } from "/static/place.js";
-import { isOwn, mentionsOn, targets, whereTo } from "/static/refs.js";
+import { isOwn, mentionsOn, spoken, targets, whereTo } from "/static/refs.js";
 import * as find from "/static/find.js";
 import * as fulltext from "/static/fulltext.js";
 import { plainly } from "/static/texerrors.js";
@@ -532,6 +532,7 @@ async function loadExtras(buildId, view) {
   const [{ objects }, { outline }] = await Promise.all([api(`/api/objects/${buildId}${viewQuery(view)}`), api(`/api/outline/${buildId}${viewQuery(view)}`)]);
   if (ui.docKey !== `${buildId}:${view || ""}`) return;
   Object.assign(ui, { objects, outline });
+  bindSoon();
   ui.secAt = ui.secPin = null;
   showSection();
   renderOutline();
@@ -1011,18 +1012,25 @@ function linksIn(info) {
 const isBib = (m) => m.kind === "cite" || m.kind === "by";
 const isCite = (dest) => (typeof dest === "string" ? dest.startsWith("cite.") : null); // 指向文献、指向别处；网址不算。用 cite 宏包的，hyperref 只给后一种加链接
 let atlas = null; // 全文里每个编号指的地方 { from：根据什么算的, map, own：论文自己有哪几种链接 }
+/** 页面、图表位置、目录有一样换了，就重新认一遍；要先读完每一页的文字，读的时候 map 是 null。 */
+function places() {
+  const from = [ui.pages, ui.objects, ui.outline];
+  if (!atlas || from.some((x, i) => x !== atlas.from[i])) readAtlas(from).catch(() => {});
+  return atlas.map;
+}
+
 /** 没用 hyperref 的论文，[12]、Fig. 3、式 (2) 只是普通的字：从各行里认出来，用起来和链接一样。 */
 function writtenIn(info) {
-  const lines = linesOf(info), from = [ui.pages, ui.objects, ui.outline];
+  const lines = linesOf(info);
   if (info.said?.lines !== lines) info.said = { lines, all: mentionsOn(lines), links: NO_LINES };
   const said = info.said, own = linksIn(info).map((l) => isCite(l.dest));
   if (!said.all.some((m) => !own.includes(isBib(m)))) return NO_LINES; // 这一页上的都已经是链接
-  if (!atlas || from.some((x, i) => x !== atlas.from[i])) readAtlas(from).catch(() => {});
-  if (!atlas.map || said.map === atlas.map) return said.links;
-  said.map = atlas.map;
+  const map = places();
+  if (!map || said.map === map) return said.links;
+  said.map = map;
   return (said.links = said.all.filter((m) => !atlas.own.includes(isBib(m))).flatMap((m) => {
-    const to = whereTo(m, atlas.map), [s] = m.spans;
-    if (!to || isOwn(to, atlas.map, info.num, lines[s.line], s.from)) return [];
+    const to = whereTo(m, map), [s] = m.spans;
+    if (!to || isOwn(to, map, info.num, lines[s.line], s.from)) return [];
     const all = m.spans.map((q) => lineRect(info, lines[q.line], q.from, q.to)).filter(Boolean);
     return all.map((rect) => ({ rect, all, to })); // 折成两行的，指哪一半都算
   }));
@@ -1035,6 +1043,7 @@ async function readAtlas(from) {
   mine.own = pages.flatMap((p) => p.links.map((l) => isCite(l.dest)));
   mine.map = targets(pages.map((p) => ({ num: p.num, lines: p.side, objects: objects.filter((o) => o.page === p.num), size: p.size })), outline);
   repoint(); // 鼠标已经停在编号上了
+  bindSpoken();
 }
 
 /** 字小，差一点也算指到了；几个编号挨着时取最近的。 */
@@ -1049,7 +1058,7 @@ function linkAt(info, [x, y]) {
 
 /** 链接指着哪里：{ info, rect }；rect 是那里的内容占的一块。 */
 async function whither(link) {
-  if (link.to) return { info: ui.pages.find((p) => p.num === link.to.page), rect: link.to.rect };
+  if (link.to) return { info: ui.pages.find((p) => p.num === link.to.page), rect: link.to.rect, whole: link.to.whole };
   const doc = ui.doc, d = typeof link.dest === "string" ? await doc.getDestination(link.dest) : link.dest;
   if (!Array.isArray(d)) return null;
   const n = typeof d[0] === "number" ? d[0] : await doc.getPageIndex(d[0]), info = doc === ui.doc && ui.pages[n];
@@ -1064,15 +1073,19 @@ const inFull = ({ info, rect: r }) => {
 };
 
 const peek = { link: null, marks: [], timer: 0, seq: 0 };
-/** 指到链接上：先划出来，稍停一下再给看；正看着一处时移到旁边另一条，马上换。 */
-function pointLink(info, link) {
-  if (peek.link === link) return;
+/** 指到链接上：稍停一下再给看；正看着一处时移到旁边另一条，马上换。at：它在屏幕上的位置；beside：它在哪张便签或侧栏里。 */
+function pointTo(link, at, marks = [], beside = null) {
   const open = !$("peek").hidden;
   unpeek();
-  if (!link) return;
-  const hot = (link.all || [link.rect]).map((r) => box("link-hot", r));
+  if (link) Object.assign(peek, { link, marks, timer: setTimeout(() => showPeek(link, at, beside).catch(() => {}), open ? 0 : 160) });
+}
+
+function pointLink(info, link) {
+  if (peek.link === link) return;
+  if (!link) return unpeek();
+  const hot = (link.all || [link.rect]).map((r) => box("link-hot", r)), [x0, y0, x1, y1] = link.rect, s = info.scale;
+  pointTo(link, () => { const b = info.el.getBoundingClientRect(); return new DOMRect(b.left + x0 * s, b.top + y0 * s, (x1 - x0) * s, (y1 - y0) * s); }, hot);
   info.overlay.append(...hot);
-  Object.assign(peek, { link, marks: hot, timer: setTimeout(() => showPeek(info, link).catch(() => {}), open ? 0 : 160) });
 }
 
 function unpeek() {
@@ -1083,8 +1096,8 @@ function unpeek() {
 }
 
 /** 把那里的内容裁一小块，放在链接旁边；那里就在眼前时，直接标亮。 */
-async function showPeek(info, link) {
-  const seq = peek.seq, pop = $("peek"), v = $("viewer"), s = info.scale, to = link.url ? null : await whither(link);
+async function showPeek(link, at, beside) {
+  const seq = peek.seq, pop = $("peek"), v = $("viewer"), to = link.url ? null : await whither(link);
   if (seq !== peek.seq || !(to || link.url)) return;
   if (to && inFull(to)) {
     const b = box("link-to", to.rect);
@@ -1092,18 +1105,20 @@ async function showPeek(info, link) {
     peek.marks.push(b);
     return;
   }
-  const vb = v.getBoundingClientRect(), pb = info.el.getBoundingClientRect(), r = link.rect;
-  const above = pb.top + r[1] * s - vb.top - 18, below = vb.bottom - pb.top - r[3] * s - 18; // 链接上下各有多高的地方
+  const vb = v.getBoundingClientRect(), r = at(), wide = v.clientWidth, b = beside?.getBoundingClientRect(), panel = beside?.id === "sidebar";
+  const left = b ? Math.min(wide, b.left - vb.left) : 0, right = b ? wide - (b.right - vb.left) : 0, room = Math.max(left, right) > 260 ? Math.max(left, right) : 0; // 放在便签、侧栏的旁边，不盖住正在读的话
+  const above = r.top - vb.top - 18, below = vb.bottom - r.bottom - 18; // 链接上下各有多高的地方
   if (to) {
-    const [x0, y0, x1, y1] = to.rect, z = Math.min(s, Math.min(760, v.clientWidth - 24) / (x1 - x0), Math.min(480, Math.max(above, below) - 30) / (y1 - y0));
+    const [x0, y0, x1, y1] = to.rect, high = panel ? vb.height - 24 : Math.max(above, below), z = Math.min(ui.scale, Math.min(760, (room || wide) - 24) / (x1 - x0), Math.min(480, high - 30) / (y1 - y0));
     const canvas = await cut(to.info, to.rect, z);
     if (seq !== peek.seq) return;
     pop.replaceChildren(canvas, el("span", { class: "where", text: `第 ${to.info.num} 页` }));
   } else pop.replaceChildren(el("span", { class: "peek-url", text: link.url }), el("span", { class: "where", text: "点一下，在新标签页打开" }));
   pop.hidden = false;
-  const w = pop.offsetWidth, h = pop.offsetHeight, x = pb.left + r[0] * s - vb.left - Math.min(40, w * 0.12);
-  pop.style.left = `${Math.max(8, Math.min(v.clientWidth - w - 8, x)) + v.scrollLeft}px`;
-  pop.style.top = `${pb.top - vb.top + v.scrollTop + (below >= h || below >= above ? r[3] * s + 9 : r[1] * s - 9 - h)}px`;
+  const w = pop.offsetWidth, h = pop.offsetHeight, x = !room ? r.left - vb.left - Math.min(40, w * 0.12) : room === left ? left - w - 8 : wide - right + 8;
+  const y = panel ? Math.max(8, Math.min(vb.height - h - 8, r.top - vb.top - 14)) : below >= h || below >= above ? r.bottom - vb.top + 9 : r.top - vb.top - 9 - h;
+  pop.style.left = `${Math.max(8, Math.min(wide - w - 8, x)) + v.scrollLeft}px`;
+  pop.style.top = `${y + v.scrollTop}px`;
 }
 
 /** 页面的一小块。已经画好的直接裁，没画过的现画。 */
@@ -1118,13 +1133,58 @@ async function cut(info, [x0, y0, x1, y1], z) {
   return canvas;
 }
 
-async function follow(info, link) {
+async function follow(link) {
   unpeek();
   if (link.url) return void window.open(link.url, "_blank", "noopener");
   const to = await whither(link);
   if (!to) return;
+  if (to.whole) return goTo(to.info.num, 0, 0, true);
   if (!inFull(to)) goTo(to.info.num, to.rect[1], 0.22, true, link.rect);
   flashBox(to.info, to.rect);
+}
+
+// ---------- 批注和回复里提到的“图 2”“第 3 节”：也能指着看、点过去 ----------
+/** 一段话。认得出去处的编号下面有一道点线。 */
+const talk = (text) => prose(text).flatMap((t) => {
+  if (typeof t !== "string") return [t];
+  const out = [];
+  let at = 0;
+  for (const m of spoken(t)) {
+    const n = Object.assign(el("span", { class: "spoken", text: t.slice(m.from, m.to) }), { about: m });
+    if (atlas?.map && atlas.from[0] === ui.pages) bind(n, atlas.map);
+    else bindSoon();
+    out.push(t.slice(at, m.from), n);
+    at = m.to;
+  }
+  return [...out, t.slice(at)];
+});
+
+function bind(n, map) {
+  if (n.map === map) return;
+  const m = n.about, page = m.kind === "page" ? ui.pages.find((p) => p.num === Number(m.num)) : null;
+  const to = m.kind === "page" ? page && { page: page.num, rect: [0, 0, ...page.size], whole: true } : whereTo(m, map);
+  Object.assign(n, { map, link: to ? { to } : null });
+  n.classList.toggle("to", !!to);
+  for (const [k, v] of [["role", "link"], ["tabindex", "0"]]) if (to) n.setAttribute(k, v); else n.removeAttribute(k);
+}
+
+function bindSpoken() {
+  const all = document.querySelectorAll(".spoken"), map = all.length && ui.pages.length ? places() : null;
+  if (map) for (const n of all) bind(n, map);
+}
+let binding = 0;
+const bindSoon = () => { binding ||= setTimeout(() => { binding = 0; bindSpoken(); }, 300); }; // 先把论文画出来
+
+/** 在批注、回复里的编号上：鼠标指着、键盘停着都给看，单击、回车过去。 */
+function onSpoken(ev) {
+  const n = ev.target.closest?.(".spoken.to");
+  if (!n) return;
+  if (ev.type === "focusin") return n.matches(":focus-visible") ? pointTo(n.link, () => n.getBoundingClientRect(), [], n.closest(".balloon, #sidebar")) : undefined;
+  if (ev.type === "focusout") return unpeek();
+  if (ev.type === "keydown" ? ev.key !== "Enter" : !window.getSelection().isCollapsed) return;
+  ev.preventDefault();
+  ev.stopPropagation();
+  follow(n.link).catch(fail);
 }
 
 // ---------- PDF 上的标记 ----------
@@ -1526,8 +1586,8 @@ function balloon(c) {
     c.status !== "pending" || asks(c) ? el("div", { class: "b-head" }, badge(c),
       handled(c) && !full ? el("button", { type: "button", class: "b-ok", title: "改得没问题，标为已解决", onclick: () => closeComment(c).catch(fail) }, icon("check"), "确认") : null) : null,
     c.review ? el("div", { class: "rv-from", text: reviewLabel(c.review) }) : null,
-    editing ? null : el("div", { class: "b-body" }, full ? replyButton(c, 0) : null, ...prose(c.body)),
-    ...(full ? [commentThread(c, true)] : [last ? el("div", { class: `b-reply ${last.actor}` }, ...prose(last.text)) : null]),
+    editing ? null : el("div", { class: "b-body" }, full ? replyButton(c, 0) : null, ...talk(c.body)),
+    ...(full ? [commentThread(c, true)] : [last ? el("div", { class: `b-reply ${last.actor}` }, ...talk(last.text)) : null]),
     full && c.review && !editing ? responseBox(c, true) : null,
     ...(editing ? editForm(c) : full ? commentActions(c) : []));
   const pick = () => select(c.id, { scrollList: true, note: true });
@@ -1844,8 +1904,8 @@ function changeReasons(hs) {
 /** 平时一行，选中这处修改时展开 AI 的答复。 */
 function reasonLine(c, active) {
   const said = active && c.replies.filter((r) => r.actor === "agent").at(-1);
-  const box = el("div", { class: "why", title: `${c.id}，单击查看这条批注` }, el("div", { class: "why-ask" }, el("span", { class: "who", text: "按批注改：" }), c.body),
-    said ? el("div", {}, el("span", { class: "who", text: `${said.agent_name || "AI"}：` }), said.text) : null);
+  const box = el("div", { class: "why", title: `${c.id}，单击查看这条批注` }, el("div", { class: "why-ask" }, el("span", { class: "who", text: "按批注改：" }), ...talk(c.body)),
+    said ? el("div", {}, el("span", { class: "who", text: `${said.agent_name || "AI"}：` }), ...talk(said.text)) : null);
   box.addEventListener("click", (ev) => {
     if (!active || !window.getSelection().isCollapsed) return; // 先选中这处修改，再点才去看批注
     ev.stopPropagation();
@@ -1860,7 +1920,7 @@ function changeThread(h, cs) {
   for (const c of cs) {
     const says = [{ actor: "author", text: c.body }, ...c.replies];
     const ul = el("ul", { class: "thread", title: `${c.id}，单击查看这条批注` }, ...says.map((r) => el("li", { class: r.actor },
-      el("span", { class: "who", text: r.actor === "author" ? "你" : r.agent_name || "AI" }), ...prose(r.text))));
+      el("span", { class: "who", text: r.actor === "author" ? "你" : r.agent_name || "AI" }), ...talk(r.text))));
     ul.addEventListener("click", (ev) => {
       ev.stopPropagation();
       if (window.getSelection().isCollapsed) select(c.id, { scrollDoc: true, scrollList: true });
@@ -2123,7 +2183,7 @@ function renderAi() {
   $("ai-close").hidden = running;
   const text = $("ai-text");
   if (running) { text.textContent = a.ids.length ? `处理 ${a.ids.length} 条批注，回复和修改会陆续出现。` : "改好后这里会自动更新。"; return; }
-  const said = el("p", { class: ui.aiOpen === a.finished ? "open" : "", text: `${a.summary}${/[。.！!？?]$/.test(a.summary) ? "" : "。"}` });
+  const said = el("p", { class: ui.aiOpen === a.finished ? "open" : "" }, ...talk(`${a.summary}${/[。.！!？?]$/.test(a.summary) ? "" : "。"}`));
   text.replaceChildren(said);
   if (said.scrollHeight > said.clientHeight + 2) text.append(el("button", { type: "button", class: "link", text: "看全部", onclick: () => { ui.aiOpen = a.finished; renderAi(); } }));
   const left = a.questions.filter((id) => openComments().some((c) => c.id === id && asks(c)));
@@ -2407,7 +2467,7 @@ function renderComment(c) {
   if (a.file && a.locate_status !== "ok" && !closed && !handled(c)) li.append(el("div", { class: "where", text: "这里的原文后来改动过，位置可能不准。" }));
   if (ui.editing === c.id && !(active && inNote())) { li.append(...editForm(c)); return li; }
   if (handled(c) && a.note === "rewritten" && !c.change && active) li.append(el("div", { class: "now" }, el("span", { class: "who", text: "现在：" }), a.source_text));
-  li.append(el("div", { class: "body" }, here ? replyButton(c, 0) : null, ...prose(c.body)));
+  li.append(el("div", { class: "body" }, here ? replyButton(c, 0) : null, ...talk(c.body)));
   if (c.replies.length) li.append(commentThread(c, here));
   if (c.review) li.append(responseBox(c, here));
   if (!active) return li;
@@ -2463,7 +2523,7 @@ function responseBox(c, active) {
     return box;
   }
   box.append(head(!r.response ? "" : r.by === "author" ? "你写的" : `${r.agent || "AI"} 起草`));
-  if (r.response) box.append(el("div", { class: "resp-text" }, ...prose(r.response)));
+  if (r.response) box.append(el("div", { class: "resp-text" }, ...talk(r.response)));
   else box.append(el("div", { class: "where", text: "还没有写" }));
   if (r.where.length) box.append(el("div", { class: "where", title: r.where.map((w) => place(w.file, ...w.lines)).join("\n"), text: `回复信里会引用 ${r.where.length} 处改动后的文字` }));
   if (!active) return box;
@@ -2563,7 +2623,7 @@ const quoted = (c, id) => { const r = sayOf(c, id); return r ? `${speaker(r)}：
 /** 往来的各句；canReply：每句旁边有“回复”。指明了回复哪一句、又不是紧接着上一句的，写出那一句。 */
 const commentThread = (c, canReply) => (c.replies.length ? el("ul", { class: "thread" }, ...c.replies.map((r, i) => {
   const about = r.reply_to !== null && r.reply_to !== (i ? c.replies[i - 1].id : 0) ? quoted(c, r.reply_to) : "";
-  return el("li", { class: r.actor }, canReply ? replyButton(c, r.id) : null, el("span", { class: "who", text: speaker(r) }), about ? el("span", { class: "re", text: about }) : null, ...prose(r.text));
+  return el("li", { class: r.actor }, canReply ? replyButton(c, r.id) : null, el("span", { class: "who", text: speaker(r) }), about ? el("span", { class: "re", text: about }) : null, ...talk(r.text));
 })) : null);
 
 const replyButton = (c, id) => el("button", { type: "button", class: "re-btn", text: "回复", "aria-label": `回复这一句：${quoted(c, id)}`, onclick: () => {
@@ -3046,6 +3106,9 @@ function dragText(x, y) {
 
 function onPointerMove(ev) {
   ui.mouse = ev;
+  const n = !ev.buttons && ev.target.closest?.(".spoken.to");
+  if (n) return peek.link === n.link ? undefined : pointTo(n.link, () => [...n.getClientRects()].find((r) => ev.clientY <= r.bottom) || n.getBoundingClientRect(), [], n.closest(".balloon, #sidebar"));
+  if (!ev.target.closest?.(".page")) pointLink(null, null);
   if (ui.down?.from && ev.buttons & 1) return dragText(ev.clientX, ev.clientY);
   if (ui.drag) {
     const { info, start: s, box: d } = ui.drag, cur = toPdf(ev, info);
@@ -3136,7 +3199,7 @@ function clickAt(ev) {
   const sel = window.getSelection();
   if (sel && !sel.isCollapsed) return;
   const info = pageInfoAt(document.elementFromPoint(ev.clientX, ev.clientY)), pt = info && toPdf(ev, info), link = info && linkAt(info, pt);
-  if (link) return follow(info, link).catch(fail);
+  if (link) return follow(link).catch(fail);
   if (!info || writing()) return;
   const translation = () => { // 点哪一句，译文就跟到哪一句
     const lines = linesOf(info), i = lines.findIndex((l) => pt[0] >= l.x0 - 2 && pt[0] <= l.x1 + 2 && pt[1] >= l.y0 - 1 && pt[1] <= l.y1 + 1);
@@ -4115,6 +4178,8 @@ window.addEventListener("pointermove", onPointerMove);
 window.addEventListener("pointerup", onPointerUp);
 window.addEventListener("keyup", (ev) => { if (ev.key === "Alt") document.body.classList.remove("alt-drag"); });
 document.addEventListener("keydown", onKey);
+for (const t of ["click", "keydown", "focusin", "focusout"]) document.addEventListener(t, onSpoken, true);
+document.documentElement.addEventListener("pointerleave", () => pointLink(null, null));
 document.addEventListener("pointerdown", () => { tabbed = false; }, true);
 for (const t of ["wheel", "pointerdown"]) $("viewer").addEventListener(t, still, { passive: true, capture: true });
 $("viewer").addEventListener("wheel", unpeek, { passive: true });

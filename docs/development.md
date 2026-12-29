@@ -20,7 +20,7 @@
 | `prooftex/doctor.py` | 检查本机需要的程序 |
 | `prooftex/sample/` | 随包提供的示例稿件，内容虚构 |
 | `prooftex/build.py`、`importer.py` | latexmk 调用；稿件识别与 zip 导入 |
-| `prooftex/server.py`、`web/` | 本地服务与界面。`app.js` 主逻辑，`fulltext.js` 译文，`find.js` 查找，`util.js` 通用函数；其余是纯函数：`diff.js` 改动怎么显示，`geometry.js` `lines.js` `text.js` 坐标、行和句子、查找，`place.js` 阅读次序，`link.js` 哪处修改是按哪条批注改的，`links.js` 论文自带的链接，`refs.js` 没有链接时从文字里认出编号和它指的地方，`texerrors.js` 把编译错误说成白话 |
+| `prooftex/server.py`、`web/` | 本地服务与界面。`app.js` 主逻辑，`fulltext.js` 译文，`find.js` 查找，`util.js` 通用函数；其余是纯函数：`diff.js` 改动怎么显示，`geometry.js` `lines.js` `text.js` 坐标、行和句子、查找，`place.js` 阅读次序，`link.js` 哪处修改是按哪条批注改的，`links.js` 论文自带的链接，`refs.js` 从文字里认出编号和它指的地方（没有链接的论文，以及批注和回复），`texerrors.js` 把编译错误说成白话 |
 | `prooftex/web/vendor/fonts/` | 界面字体，由 `scripts/make_fonts.py` 从开源字体生成，来源见其中的 `VENDOR.md` |
 
 ```bash

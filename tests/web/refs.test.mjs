@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { isOwn, mentions, mentionsOn, targets, whereTo } from "../../prooftex/web/refs.js";
+import { isOwn, mentions, mentionsOn, spoken, targets, whereTo } from "../../prooftex/web/refs.js";
 
 const said = (text) => mentions(text).map((m) => `${m.kind} ${m.num} “${text.slice(m.from, m.to)}”`);
 const line = (text, y, x0 = 60, x1 = 290, col = 1, h = 10) => ({ text, x0, x1, y0: y, y1: y + h, h, col, left: x0 });
@@ -17,6 +17,13 @@ test("别人论文里的图、普通的词和数字不算", () => {
   assert.deepEqual(said("Figure 3 of [12] and Table 2 in Smith et al. (2020)"), ["cite 12 “12”", "by 2020 “Smith et al. (2020)”"]);
   assert.deepEqual(said("[12, Fig. 3] gives it"), ["cite 12 “12”"]);
   assert.deepEqual(said("The figures improve, tables turn, and sections follow in 2020; attention 3"), []);
+});
+
+test("批注和回复里的说法：第二节、第 3 页、式子 (2)；随口说的数字不算", () => {
+  const got = (text) => spoken(text).map((m) => `${m.kind} ${m.num} “${text.slice(m.from, m.to)}”`);
+  assert.deepEqual(got("和第二节重复了，见第十二章、第 3 页和式子 (2)"), ["section 2 “第二节”", "section 12 “第十二章”", "page 3 “第 3 页”", "equation 2 “式子 (2)”"]);
+  assert.deepEqual(got("Moved to page 4; see Table 1 on p. 2."), ["page 4 “page 4”", "table 1 “Table 1”", "page 2 “p. 2”"]);
+  assert.deepEqual(got("一共 3 页，改了 2 处，降低 4.9 点；第 3 段、第 2 句也改了"), []);
 });
 
 test("引用：编号制的逐个算，作者年份制的认出作者和各个年份", () => {
@@ -48,6 +55,8 @@ test("找到编号指的地方：图连同图注，公式连同编号，文献�
   assert.deepEqual([at("[2]").page, at("[2]").rect.map(Math.round)], [2, [51, 95, 299, 123]]); // 紧挨着的前后两条不带进来
   assert.equal(at("Fig. 1b"), at("Fig. 1")); // 分图看整个图
   assert.equal(at("Fig. 9"), null);
+  const ieee = targets([page(1, [line("TABLE II", 100, 150, 200), line("INVENTED NUMBERS.", 112, 130, 220)], [{ kind: "table", bbox: [100, 98, 250, 180] }])], [{ no: "III", page: 1, x: 60, y: 300 }]);
+  assert.deepEqual([whereTo(spoken("表 2")[0], ieee)?.page, whereTo(spoken("第三节")[0], ieee)?.page, whereTo(spoken("第 4 节")[0], ieee)], [1, 1, null]); // IEEE 用罗马数字编号，说的时候写成阿拉伯数字
   assert.equal(at("[0, 1]"), null); // 是区间，不是文献
 });
 

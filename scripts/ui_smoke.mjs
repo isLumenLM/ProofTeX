@@ -917,6 +917,17 @@ async function part4() {
   await cdp.clickAt(again.to[0] - 2, again.to[1]);
   const moved = await cdp.waitFor(`document.getElementById("page-input").value === "2" && !document.getElementById("btn-back").hidden`, 5000, "点引用跳过去").catch(() => false);
   check(ref.seen[0] === 1 && ref.seen[1] === "第 2 页" && moved, "指到 [1] 看到那条文献，点一下跳过去", [ref.seen, again.seen, moved]);
+  check(cli("reply", rid, "已和表 1 核对过，写法跟第一节一致；第 9 页没有这一段。").ok, "AI 回复里提到论文的几处");
+  await cdp.waitFor(`document.querySelectorAll("#comment-list .spoken.to").length === 2 && document.querySelectorAll("#comment-list .spoken").length === 3`, 10000, "回复里的编号").catch(() => {});
+  const word = async (k) => cdp.eval(`(() => { const n = document.querySelectorAll("#comment-list .spoken.to")[${k}]; n.scrollIntoView({ block: "nearest" }); const r = n.getClientRects()[0]; return [r.left + r.width / 2, r.top + r.height / 2]; })()`);
+  await cdp.eval(`document.getElementById("viewer").scrollTop = 1e6`);
+  await sleep(700);
+  await cdp.mouse("mouseMoved", ...await word(1), 0);
+  const shown = await cdp.waitFor(`!document.getElementById("peek").hidden && document.querySelector("#peek canvas")`, 3000, "回复里的编号：预览").catch(() => false);
+  await cdp.shot("10d-spoken");
+  await cdp.clickAt(...await word(1));
+  const there = await cdp.waitFor(`document.getElementById("page-input").value === "1" && document.getElementById("peek").hidden`, 4000, "点过去").catch(() => false);
+  check(shown && there && await cdp.eval(`[...document.querySelectorAll("#comment-list .spoken:not(.to)")].map((n) => n.textContent).join()`) === "第 9 页", "AI 回复里的“表 1”“第一节”也能指着看、点过去；没有的页不画线", [shown, there]);
 
   noErrors();
 }
