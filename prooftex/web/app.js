@@ -403,7 +403,7 @@ function renderVersions() {
   const changes = ui.versions?.head === g.head ? ui.versions.changes : {};
   const rows = g.commits.map((c, i) => {
     const said = [...handledIds([c])].filter((id) => bodies.has(id)), n = changes[c.sha];
-    return { c, said, facts: [i === 0 ? "最新" : "", fmtTime(c.time), c.root ? "最早的一版" : n ? `改了 ${n} 处` : "", said.length ? `处理 ${said.length} 条批注` : ""].filter(Boolean).join("，") };
+    return { c, said, facts: [i === 0 && !c.root ? "最新" : "", fmtTime(c.time), c.root ? i ? "最早的一版" : "" : n ? `改了 ${n} 处` : "", said.length ? `处理 ${said.length} 条批注` : ""].filter(Boolean).join("，") };
   });
   const key = JSON.stringify([at, aiRunning(), rows.map((r) => [r.c.sha, r.facts, r.said.map((id) => bodies.get(id))])]);
   if (list.dataset.key === key) return; // 只在变化时重建，不打断正在看的列表
@@ -2582,15 +2582,17 @@ function bySection(xs, of, card) {
 /** 批注卡片里会变的都写进 sig：少写一样，那一样变了卡片不会跟着变。turn：从这里起到了另一页。 */
 const commentCard = (c, turn = false) => {
   const active = ui.active === c.id;
-  return { make: () => renderComment(c, turn), sig: [c.id, uid(c), startOf(c)?.page, turn, !!ui.pages.length, ui.reviewOnly, active, active && inNote(), ui.editing === c.id, ui.responding === c.id, ui.placing === c.id, ui.replyTo?.cid === c.id && ui.replyTo.id].join() };
+  return { make: () => renderComment(c, turn), sig: [c.id, uid(c), startOf(c)?.page, turn, !!ui.pages.length, ui.reviewOnly, active, active && inNote(), blank(c), ui.editing === c.id, ui.responding === c.id, ui.placing === c.id, ui.replyTo?.cid === c.id && ui.replyTo.id].join() };
 };
 
 function renderComment(c, turn) {
   const a = c.anchor || {}, active = ui.active === c.id, here = active && !inNote(), closed = c.status === "resolved";
-  const idle = !c.review && label(c) === STATUS.pending; // 待处理是常态，不必条条都写；有了变化的才标出来，一眼看得见
+  const idle = label(c) === STATUS.pending; // 待处理是常态，不必条条都写；有了变化的才标出来，一眼看得见
+  const lies = a.page ? `第 ${startOf(c)?.page || a.page} 页` : a.file ? place(a.file, a.line_start) : c.change ? place(c.change.file) : "";
   const li = listItem([closed && "closed", c.review && "review", idle && "idle"].filter(Boolean).join(" "), c.id, () => select(c.id, { scrollDoc: true }),
     el("div", { class: "head" }, badge(c), c.review ? el("span", { class: "rv-no", text: reviewLabel(ui.reviewOnly ? { ...c.review, reviewer: "" } : c.review) }) : null, el("span", { class: "grow" }),
-      turn || ui.reviewOnly ? el("span", { class: "where", title: a.file ? place(a.file, a.line_start) : "", text: a.page ? `第 ${startOf(c)?.page || a.page} 页` : a.file ? place(a.file, a.line_start) : c.change ? place(c.change.file) : "整篇稿件" }) : null));
+      blank(c) && !active ? el("span", { class: "resp-none", text: "还没写回复" }) : null,
+      lies && (turn || ui.reviewOnly) ? el("span", { class: "where", title: a.file ? place(a.file, a.line_start) : "", text: lies }) : null));
   const quote = a.selected_text || (a.kind === "region" ? gist(a.source_text) : a.source_text) || "";
   if (c.change) li.append(diffNode(c.change));
   else if (quote) li.append(el("blockquote", {}, quote === a.selected_text && legible(quote) === quote ? quoteInto(el("span"), quote, startOf(c)?.page || a.page) : el("span", {}, ...printedLike(tidy(legible(quote))))));
@@ -2600,7 +2602,7 @@ function renderComment(c, turn) {
   if (handled(c) && a.note === "rewritten" && !c.change && active) li.append(el("div", { class: "now" }, el("span", { class: "who", text: "现在：" }), ...printedLike(legible(a.source_text || ""))));
   if (c.replies.length) li.append(commentThread(c, here));
   if (active) li.append(el("div", { class: "source", title: "对 AI 说起这条批注时可以用这个编号", text: [c.id, a.file && place(a.file, a.line_start)].filter(Boolean).join("，") }));
-  if (c.review) li.append(responseBox(c, here));
+  if (c.review && (here || c.review.response)) li.append(responseBox(c, here));
   if (!active) return li;
   if (here) li.append(...commentActions(c));
   return li;
@@ -2622,13 +2624,26 @@ function renderReviewBar() {
   $("rv-all").setAttribute("aria-pressed", String(!ui.reviewOnly));
   $("rv-only").setAttribute("aria-pressed", String(ui.reviewOnly));
   $("rv-progress").textContent = rs.length ? `已回复 ${n} / ${rs.length}` : "";
+  $("rv-progress").disabled = n === rs.length;
+}
+
+/** 这条还没写回复，而别的已经有写了的：这时才值得标出来，都没写时不必条条都说。 */
+const blank = (c) => !!c.review && !c.review.response && reviews().some((x) => x.review.response);
+
+/** 去下一条还没给审稿人写回复的：从选中的那条往后找，到底了从头来。 */
+function nextBlank() {
+  const rs = reviews(), i = rs.findIndex((c) => c.id === ui.active), c = [...rs.slice(i + 1), ...rs.slice(0, i + 1)].find((x) => !x.review.response);
+  if (!c) return;
+  ui.reviewOnly = true;
+  showSide(true);
+  look(c, false);
 }
 
 /** 按审稿人分组；解决了的也列着，回复还可以改。 */
 function reviewCards() {
   let who = null;
   return reviews().flatMap((c) => {
-    const name = c.review.reviewer || "审稿意见", head = c.review.reviewer !== who ? [{ sig: `from:${name}`, make: () => el("li", { class: "rv-head", text: name }) }] : [];
+    const name = c.review.reviewer || "审稿意见", head = c.review.reviewer !== who ? [{ sig: `from:${name}`, make: () => el("li", { class: "sec-head rv-head" }, el("span", { class: "name", text: name })) }] : [];
     who = c.review.reviewer;
     return [...head, commentCard(c)];
   });
@@ -2652,10 +2667,9 @@ function responseBox(c, active) {
     box.append(head(""), ta, el("div", { class: "actions" }, act("保存回复", save, { class: "primary" }), act("取消", stop)));
     return box;
   }
-  if (!r.response && !active) return el("div", { class: "where resp-none", text: "还没有给审稿人写回复" });
   box.append(head(!r.response ? "还没有写" : r.by === "author" ? "你写的" : `${r.agent || "AI"} 起草`));
   if (r.response) box.append(el("div", { class: "resp-text" }, ...talk(r.response)));
-  if (r.where.length) box.append(el("div", { class: "where", title: r.where.map((w) => place(w.file, ...w.lines)).join("\n"), text: `回复信里会引用 ${r.where.length} 处改动后的文字` }));
+  if (r.where.length && active) box.append(el("div", { class: "where", title: r.where.map((w) => place(w.file, ...w.lines)).join("\n"), text: `回复信里会引用 ${r.where.length} 处改动后的文字` }));
   if (!active) return box;
   if (ui.placing === c.id) {
     box.append(el("div", { class: "resp-place" }, "在 PDF 上选中这条意见针对的文字，或点图、表、公式旁的按钮。", el("button", { type: "button", class: "quiet", text: "取消", onclick: () => { ui.placing = null; redraw(); } })));
@@ -2679,29 +2693,50 @@ async function placeReview({ page, rects, text, object }) {
   select(id);
 }
 
-function openReviewDialog() {
-  $("rvd-paste").hidden = false;
-  $("rvd-check").hidden = true;
+function openReviewDialog() { // 上次拆好还没导入就关了的，接着核对
+  $("rvd-paste").hidden = !!parts.length;
+  $("rvd-check").hidden = !parts.length;
   $("rvd-error").textContent = "";
   $("rvd-round").checked = false;
   $("review-dialog").showModal();
-  $("rvd-text").focus();
+  if (!parts.length) $("rvd-text").focus();
 }
 
-function openReviewAgain() { $("rvd-check").hidden = true; $("rvd-paste").hidden = false; }
+function openReviewAgain() { dropParts(); $("rvd-check").hidden = true; $("rvd-paste").hidden = false; $("rvd-text").focus(); }
 
-let parts = []; // 拆出来、还没导入的 [{ reviewer, no, text }]
+let parts = [], cuts = []; // 拆出来、还没导入的 [{ reviewer, no, text }]；合并、去掉之前的样子
+function dropParts() { parts = []; cuts = []; }
+
+/** 合并到上一条，或去掉。可以一步步撤销。 */
+function cutPart(i, merge) {
+  cuts.push({ was: parts.map((x) => ({ ...x })), what: merge ? "撤销合并" : "撤销去掉", at: i });
+  if (merge) parts[i - 1].text += `\n\n${parts[i].text}`;
+  parts.splice(i, 1);
+  renderParts(Math.min(merge ? i - 1 : i, parts.length - 1));
+}
+function uncutPart() {
+  const c = cuts.pop();
+  if (!c) return;
+  parts = c.was;
+  renderParts(c.at);
+}
+
 async function splitReview() {
   $("rvd-error").textContent = "";
   parts = (await api("/api/reviews/split", { text: $("rvd-text").value })).items;
+  cuts = [];
   if (!parts.length) { $("rvd-error").textContent = "没有找到审稿意见，请先粘贴进来。"; return; }
   $("rvd-paste").hidden = true;
   $("rvd-check").hidden = false;
   $("rvd-round-box").hidden = !reviews().length;
+  $("review-dialog").scrollTop = 0;
   renderParts();
 }
 
-function renderParts() {
+/** at：焦点放到第几条上，键盘可以接着操作。 */
+function renderParts(at = -1) {
+  $("rvd-undo").hidden = !cuts.length;
+  $("rvd-undo").textContent = cuts.at(-1)?.what || "";
   $("rvd-count").textContent = `拆成了 ${parts.length} 条。拆错的可以合并到上一条或去掉，文字也可以直接改。`;
   $("rvd-add").textContent = `导入这 ${parts.length} 条`;
   $("rvd-add").disabled = !parts.length;
@@ -2709,15 +2744,18 @@ function renderParts() {
     const ta = el("textarea", { rows: String(Math.min(7, Math.max(2, Math.ceil(x.text.length / 75) + x.text.split("\n").length - 1))), "aria-label": reviewLabel(x), spellcheck: "false", oninput: () => { x.text = ta.value; } });
     ta.value = x.text;
     return el("li", {}, el("div", { class: "rvd-head" }, el("strong", { text: reviewLabel(x) }), el("span", { class: "grow" }),
-      i ? el("button", { type: "button", class: "quiet", text: "合并到上一条", onclick: () => { parts[i - 1].text += `\n\n${x.text}`; parts.splice(i, 1); renderParts(); } }) : null,
-      el("button", { type: "button", class: "quiet", text: "去掉", onclick: () => { parts.splice(i, 1); renderParts(); } })), ta);
+      i ? el("button", { type: "button", class: "quiet", text: "合并到上一条", onclick: () => cutPart(i, true) }) : null,
+      el("button", { type: "button", class: "quiet", text: "去掉", onclick: () => cutPart(i, false) })), ta);
   }));
+  $("rvd-list").children[at]?.querySelector("button:last-child").focus({ focusVisible: false });
+  $("rvd-list").children[at]?.scrollIntoView({ block: "nearest" });
 }
 
 async function addReviews() {
   const { added } = await api("/api/reviews", { items: parts, new_round: $("rvd-round").checked && !$("rvd-round-box").hidden });
   $("review-dialog").close();
   $("rvd-text").value = "";
+  dropParts();
   ui.reviewOnly = true;
   ui.active = null;
   await refresh(true);
@@ -2730,6 +2768,7 @@ async function addReviews() {
 function openLetter() {
   const rs = reviews(), left = rs.filter((c) => !c.review.response).length;
   $("letter-info").textContent = left ? `共 ${rs.length} 条意见，还有 ${left} 条没有写回复，信里会用黄色标出。` : `共 ${rs.length} 条意见，都写了回复。`;
+  $("letter-blank").hidden = !left;
   $("letter-dialog").showModal();
 }
 
@@ -3799,7 +3838,8 @@ function resetForProject(project) {
   Object.assign(ui, { projectRoot: project?.root || null, cmp: null, base: null, docKey: null, pagesKey: null, view: null, viewPos: null, rev: null, loaded: null, active: null, only: { kind: null, section: null }, editing: null, responding: null, placing: null, reviewOnly: false, commenting: null, deferred: false, autoTries: 0, autoBuilt: null, twoColumn: false,
     kept: new Set(project ? store.get(`kept:${project.root}`, []) : []) });
   ui.drafts.clear();
-  $("general-body").value = "";
+  $("general-body").value = $("rvd-text").value = "";
+  dropParts(); // 没导入的审稿意见是原来那篇的
   $("general-form").hidden = true;
   fulltext.reset();
   closeComposer();
@@ -4519,6 +4559,20 @@ on("btn-letter", "click", openLetter);
 for (const f of ["docx", "tex"]) on(`letter-${f}`, "click", () => downloadLetter(f).catch((e) => { $("letter-dialog").close(); fail(e); }));
 for (const [id, fn] of [["rvd-split", splitReview], ["rvd-add", addReviews]]) on(id, "click", () => fn().catch((e) => { $("rvd-error").textContent = e.message; }));
 on("rvd-back", "click", openReviewAgain);
+on("rvd-undo", "click", uncutPart);
+on("rv-progress", "click", nextBlank);
+on("letter-blank", "click", () => { $("letter-dialog").close(); nextBlank(); });
+for (const d of document.querySelectorAll("dialog")) d.addEventListener("keydown", (ev) => { // 弹窗里也是 Ctrl+Enter 确定
+  const ok = ev.key === "Enter" && (ev.ctrlKey || ev.metaKey) && !ev.isComposing && [...d.querySelectorAll("button.primary")].find((b) => b.offsetWidth && !b.disabled);
+  if (ok) { ev.preventDefault(); ev.stopPropagation(); ok.click(); }
+});
+for (const d of document.querySelectorAll("dialog")) d.addEventListener("close", () => { // 焦点回到打开它的按钮；不是用 Tab 走过去的，就不画框
+  const at = document.activeElement;
+  if (!tabbed && at?.matches(":focus-visible") && !at.matches("textarea, input")) { at.blur(); at.focus({ preventScroll: true, focusVisible: false }); }
+});
+$("review-dialog").addEventListener("keydown", (ev) => { // 在文字框里，Ctrl+Z 撤销的是打字
+  if (ev.key.toLowerCase() === "z" && (ev.ctrlKey || ev.metaKey) && !ev.target.closest("textarea") && cuts.length) { ev.preventDefault(); ev.stopPropagation(); uncutPart(); }
+});
 on("m-download", "click", () => { toggleMenu(false); downloadPdf(); });
 on("m-download-rev", "click", () => { toggleMenu(false); downloadPdf(ui.rev?.view); });
 on("btn-notes", "click", () => { store.set("notes", !showNotes()); ui.active = null; renderShow(); renderLists(); renderOverlays(); });

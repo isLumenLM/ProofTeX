@@ -914,8 +914,20 @@ async function part4() {
   await cdp.shot("09d-review-import");
   await cdp.click("#rvd-list li:last-child .quiet"); // 合并到上一条
   check(await cdp.eval(`document.querySelectorAll("#rvd-list li").length === 3 && document.querySelector("#rvd-list li:last-child textarea").value === "Nice paper.\\n\\nPlease fix typos."`), "审稿意见按审稿人和序号拆开，拆错的可以合并");
+  const cut = `[...document.querySelectorAll("#rvd-list textarea")].map((t) => t.value.slice(0, 8)).join("|")`, merged = await cdp.eval(cut);
+  await cdp.click("#rvd-list li:first-child .quiet"); // 去掉
+  const less = await cdp.eval(cut), said1 = await text("#rvd-undo");
+  await cdp.key("z", "KeyZ", 2);
+  const back = await cdp.eval(cut), said2 = await text("#rvd-undo");
+  await cdp.key("Escape", "Escape");
+  await sleep(200);
+  check(await cdp.eval(`!document.querySelector("button:focus-visible")`), "关掉弹窗后，按钮上不留焦点框", await cdp.eval(`document.activeElement.id`));
+  await cdp.click("#m-review");
+  check(less === merged.split("|").slice(1).join("|") && said1 === "撤销去掉" && back === merged && said2 === "撤销合并" && await cdp.eval(cut) === merged, "去掉错了能撤销；没导入就关掉，再打开接着核对", [less, said1, back, said2]);
   await cdp.click("#rvd-add");
   await cdp.waitFor(`document.querySelectorAll("#comment-list .item").length === 3 && document.querySelectorAll("#comment-list .rv-head").length === 2`, 8000, "导入");
+  const list0 = await text("#comment-list");
+  check(!/整篇稿件|还没写回复/.test(list0) && await cdp.eval(`[...document.querySelectorAll("#comment-list .badge")].every((b) => b.offsetWidth <= 1)`), "刚导入的审稿意见，不条条都写同样的状态", list0);
   const rid = await cdp.eval(`document.querySelector("#comment-list .item").dataset.id`);
   await cdp.click("#comment-list .item");
   await cdp.waitFor(`document.querySelector("#comment-list .item.active .resp button")`, 3000, "选中一条审稿意见");
@@ -943,12 +955,18 @@ async function part4() {
   await cdp.type(`#sidebar [data-draft="resp:${rid}"]`, " Thank you.");
   await cdp.click("#comment-list .item.active .resp .primary");
   await cdp.waitFor(`document.querySelector("#comment-list .item.active .resp-head")?.textContent.includes("你写的") && document.getElementById("rv-progress").textContent === "已回复 1 / 3"`, 8000, "作者改回复");
+  const none = await cdp.eval(`[...document.querySelectorAll("#comment-list .item")].map((n) => !!n.querySelector(".resp-none"))`), walked = [];
+  for (let i = 0; i < 3; i++) { await cdp.click("#rv-progress"); await sleep(250); walked.push(await cdp.eval(`[...document.querySelectorAll("#comment-list .item")].findIndex((n) => n.classList.contains("active"))`)); }
+  check(none.join() === "false,true,true" && walked.join() === "1,2,1", "有的写了回复，才标出还没写的；点一下进度，逐条去没写的", [none, walked]);
+  await cdp.click("#comment-list .item");
   check(cli("respond", rid, "again").error?.code === "author_edited", "作者改过的回复，AI 不会直接盖掉");
   await cdp.click("#btn-letter");
   await cdp.shot("09f-letter");
   const letter = await cdp.eval(`(async () => { const r = await fetch("/api/letter?format=tex", { headers: { "X-ProofTeX-Token": document.querySelector('meta[name="prooftex-token"]').content } }); return r.text(); })()`);
   check((await text("#letter-info")).includes("还有 2 条") && letter.includes("Thank you.") && letter.includes("all three synthetic datasets") && letter.includes("page 1"), "回复信里有意见、回复、改动后的文字和页码");
-  await cdp.click("#letter-dialog [data-close]");
+  await cdp.click("#letter-blank");
+  await sleep(300);
+  check(await cdp.eval(`!document.getElementById("letter-dialog").open && document.querySelector("#comment-list .item.active .resp") !== null && !document.querySelector("#comment-list .item.active .resp-text")`), "导出前发现有没写回复的，一步就到那一条");
   await cdp.click("#rv-all");
 
   step("引用检查");

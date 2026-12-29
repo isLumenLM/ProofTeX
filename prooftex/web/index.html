@@ -177,7 +177,7 @@
         <div id="review-bar" class="list-head" hidden>
           <div class="seg" role="group" aria-label="列出哪些批注"><button type="button" id="rv-all">全部批注</button><button type="button" id="rv-only">审稿意见</button></div>
           <span class="grow"></span>
-          <span id="rv-progress" class="where"></span>
+          <button type="button" id="rv-progress" class="quiet" title="去下一条还没写回复的"></button>
           <button type="button" id="btn-letter">导出回复信</button></div>
         <div id="comment-tools" class="list-head"><button type="button" id="btn-general" title="不针对某一处，对全文提要求（G）"><svg class="i"><use href="#i-plus"/></svg>整篇批注</button>
           <span class="grow"></span>
@@ -281,7 +281,7 @@
       <div class="row end"><button type="button" id="rvd-split" class="primary">拆成一条条</button></div>
     </div>
     <div id="rvd-check" hidden>
-      <p id="rvd-count"></p>
+      <p><span id="rvd-count"></span> <button type="button" id="rvd-undo" class="link" hidden></button></p>
       <ol id="rvd-list"></ol>
       <label id="rvd-round-box"><input type="checkbox" id="rvd-round"> 这是新一轮审稿的意见（回复信只包含最近一轮）</label>
       <div class="row end"><button type="button" id="rvd-back">返回重新粘贴</button><button type="button" id="rvd-add" class="primary"></button></div>
@@ -293,7 +293,7 @@
     <div class="dlg-head"><h2 tabindex="-1" autofocus id="letter-title">导出回复信</h2><button type="button" class="quiet icon" data-close aria-label="关闭"><svg class="i"><use href="#i-close"/></svg></button></div>
     <p id="letter-info"></p>
     <p class="where">按来信的顺序列出每条意见、你的回复和改动后的文字，附页码和章节。寄出前请通读一遍。</p>
-    <div class="row end"><button type="button" id="letter-tex">LaTeX（.tex）</button><button type="button" id="letter-docx" class="primary">Word（.docx）</button></div>
+    <div class="row end"><button type="button" id="letter-blank" class="link">去写没回复的</button><span class="grow"></span><button type="button" id="letter-tex">LaTeX（.tex）</button><button type="button" id="letter-docx" class="primary">Word（.docx）</button></div>
   </dialog>
 
   <dialog id="btw-dialog" aria-labelledby="btw-title">
@@ -317,7 +317,7 @@
       <dt><kbd>A</kbd> <kbd>R</kbd> <kbd>E</kbd> <kbd>Del</kbd></dt><dd>确认、回复、编辑、删除选中的批注</dd>
       <dt><kbd>A</kbd> <kbd>R</kbd> <kbd>C</kbd></dt><dd>保留、撤回、评论选中的修改</dd>
       <dt><kbd>Ctrl</kbd> <kbd>Z</kbd></dt><dd>撤销刚才的解决、删除、保留或撤回；刚写好的批注收回来接着写</dd>
-      <dt><kbd>Ctrl</kbd> <kbd>Enter</kbd></dt><dd>保存正在写的内容</dd>
+      <dt><kbd>Ctrl</kbd> <kbd>Enter</kbd></dt><dd>保存正在写的内容；在弹窗里是确定</dd>
       <dt><kbd>Ctrl</kbd> <kbd>S</kbd></dt><dd>编译</dd>
       <dt><kbd>Ctrl</kbd> <kbd>F</kbd></dt><dd>在论文中查找；先选中字再按，就找它；<kbd>F3</kbd> 找下一处</dd>
       <dt><kbd>+</kbd> <kbd>-</kbd> <kbd>0</kbd></dt><dd>放大、缩小、适合宽度；也可按住 Ctrl 滚动滚轮</dd>
