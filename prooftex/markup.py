@@ -23,7 +23,7 @@ from prooftex.pdfinfo import page_sizes
 from prooftex.synctex import SyncTeX
 
 DIR = importer.OURS  # 位于编译输出目录下
-VERSION = 10  # 标记方式变了就加一，旧的缓存随之作废
+VERSION = 11  # 标记方式变了就加一，旧的缓存随之作废
 KEEP = 4  # 每次编译保留最近几份修订稿（取舍过程中会产生多份）
 
 PREAMBLE = r"""\RequirePackage{color}
@@ -79,6 +79,13 @@ _diffs: dict[str, str] = {}  # latexdiff 的结果：逐处取舍时只有一个
 _MARK = re.compile(r"(?<=\S) (?=\\DIF(?:add|del)begin(?:FL)? )")
 _MARK_CJK = re.compile(r"(?<=[^\x00-\x7f])(?=\\DIF(?:add|del)begin(?:FL)? )")  # 汉字和标记之间没有空格
 _MARK_END = re.compile(r"(\\DIF(?:add|del)end(?:FL)?) (?=\S)")
+_INNER = r"(?:(?!\n[ \t]*\n)[^{}\\%])*?"  # 没有命令、注释和空行的一段文字
+_FROM_STOP = re.compile(  # 上一句[。这一句]。
+    rf"\\DIF(del|add)begin \\DIF\1\{{([.!?;])([ \n])({_INNER}[^{{}}\\%\s])\}}\\DIF\1end \2(?:(?=\n)| (?=\S))")
+_FROM_SAME = re.compile(  # The [A. The ]B.
+    rf"(?:^|(?<=[.!?;] ))([^{{}}\\\n%.!?;]{{1,60}}?) \\DIF(del|add)begin \\DIF\2\{{({_INNER}[.!?;])([ \n])\1 \}}\\DIF\2end (?=\S)", re.M)
+_TAIL_LINE = re.compile(r"^([^%\n]*[!-\[\]-~])\n\}(?=\\DIF(?:add|del)end(?:FL)?\b)", re.M)
+_TAIL = re.compile(r"(?<=[!-\[\]-~])( +)\}(?=\\DIF(?:add|del)end(?:FL)?\b)")  # 标记末尾的空格；“\\ ”是排版命令，不算
 _WHOLE = re.compile(r"\\(?:includegraphics\b|begin\{(?:figure|table|tabular|equation|align|gather|multline|tikzpicture)\b)")
 _NUMBERED = re.compile(r"\\DIF(add|del)(?:FL)?\{")
 _AT = re.compile(r"^DIFP:(\d+):([12]):(\d+):(-?\d+):(-?\d+)$", re.M)
@@ -96,6 +103,14 @@ def join_split(s: str) -> str:
         if n == s:
             return s
         s = n
+
+
+def trim_marks(s: str) -> str:
+    """标记末尾的空格挪到标记外面：排出来一样宽，但线只划到字，不会拖到下一个词。
+    整句增删时，latexdiff 常标错半句：“上一句[。这一句]。”“The [A. The] B.”。挪成标这一句自己，读起来才是一句；文字和行数都不变。"""
+    s = _FROM_STOP.sub(r"\2\3\\DIF\1begin \\DIF\1{\4\2} \\DIF\1end ", s)
+    s = _FROM_SAME.sub(lambda m: rf"\DIF{m[2]}begin \DIF{m[2]}{{{m[1]} {m[3]}}} \DIF{m[2]}end " + ("\n" if m[4] == "\n" else "") + m[1] + " ", s)
+    return _TAIL.sub(r"}\1", _TAIL_LINE.sub(r"\1}\n", s))
 
 
 _BOX, _BOX_END = r"\mbox{%DIFAUXCMD", r"}\hskip0pt%DIFAUXCMD"
@@ -336,7 +351,7 @@ def _diff(p, rel: str, old: str, new: str, rev: Path) -> str:
         text = _LISTINGS.sub("", text)
     while len(_diffs) >= 200:
         _diffs.pop(next(iter(_diffs)), None)
-    _diffs[key] = join_split(text)
+    _diffs[key] = trim_marks(join_split(text))
     return _diffs[key]
 
 

@@ -68,6 +68,27 @@ class LineMapTest(unittest.TestCase):
                          r"上\DIFdelbegin \DIFdel{保持一致}\DIFdelend \DIFaddbegin \DIFadd{补一句}\DIFaddend 。")
 
 
+    def test_marks_end_at_the_word(self):
+        s = r"a \DIFdelbegin \DIFdel{many times }\DIFdelend \DIFaddbegin \DIFadd{once }\DIFaddend b"
+        t = markup.trim_marks(s)
+        self.assertEqual(t, r"a \DIFdelbegin \DIFdel{many times} \DIFdelend \DIFaddbegin \DIFadd{once} \DIFaddend b")
+        self.assertEqual(markup._DIF.sub("", t), markup._DIF.sub("", s))
+        for kind in ("del", "add"):
+            b, e = rf"\DIF{kind}begin \DIF{kind}{{", rf"}} \DIF{kind}end "
+            for raw, want in ((f"clear{b}. Most use one seed}}{e[2:]}. As", f"clear. {b}Most use one seed.{e}As"),
+                              (f"clear{b}.\nMost use\none seed}}{e[2:]}.\nAs", f"clear.\n{b}Most use\none seed.{e}\nAs"),
+                              (f"x. The {b}first one. The }}{e[2:]}second.", f"x. {b}The first one.{e}The second."),
+                              (f"The {b}first one.\nThe }}{e[2:]}second.", f"{b}The first one.{e}\nThe second.")):
+                t = markup.trim_marks(raw)
+                self.assertEqual(t, want)  # 标这一句自己，不从上一句的句号标起
+                self.assertEqual(t.count("\n"), raw.count("\n"))
+        self.assertEqual(markup.trim_marks("\\DIFadd{x\n}\\DIFaddend y"), "\\DIFadd{x}\n\\DIFaddend y")
+        keep = r"The \DIFdelbegin \DIFdel{old}\DIFdelend \DIFaddbegin \DIFadd{new}\DIFaddend one."
+        self.assertEqual(markup.trim_marks(keep), keep)
+        for same in (r"\DIFadd{x\ }\DIFaddend y", r"\DIFadd{\textbf{x }}\DIFaddend y"):
+            self.assertEqual(markup.trim_marks(same), same)
+
+
 @unittest.skipUnless(shutil.which("latexmk") and shutil.which("latexdiff"), "需要 TeX")
 class RealMarkupTest(unittest.TestCase):
     def setUp(self):
