@@ -19,6 +19,7 @@ _NOT_CONTENT = re.compile(r"\\(?:label|input|include|subfile|usepackage|document
                           r"|\\\\\s*\[[^\]]*\]|-?[\d.]+\s*(?:\\(?:line|text|column|page)(?:width|height)|(?:pt|em|ex|cm|mm|bp)\b)|[_^]\s*(?:\d|\{\s*[\d,\s]+\})")
 _NUMBER = re.compile(r"(?:(?<![\w)}\]\-])[-−])?(?<![A-Za-z0-9_.])(?:\d{1,3}(?:(?:,|\{,\})\d{3})+|\d+)?(?:(?<=\d)\.\d+|(?<![\d.])\.\d+)?(?<=\d)(?:\s*\\?%)?"
                      r"|\b(?:two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|twenty|hundred|thousand|million|billion|half|twice|double)\b", re.I)
+_BOTH = re.compile(r"\bboth\b", re.I)
 _FLOAT = re.compile(r"\\begin\{(?:table|figure|tabular|longtable|wrapfigure|wraptable|sidewaystable|sidewaysfigure)|\\includegraphics|\\caption\b")
 _STYLE = re.compile(r"\\(?:textbf|textit|textsc|texttt|textrm|textsf|emph|underline|centering|noindent|bfseries|itshape|small|footnotesize|hline|toprule|midrule|bottomrule"
                     r"|newline|linebreak|quad|qquad|xspace|left|right|par)\b")
@@ -26,9 +27,11 @@ _LENGTH = re.compile(r"\\\\\s*\[[^\]]*\]|-?[\d.]+\s*(?:\\(?:line|text|column|pag
 _CJK = re.compile(r"[\u3400-\u9fff]")
 
 
-def _numbers(text: str) -> list[str]:
+def _numbers(text: str, both: bool = False) -> list[str]:
+    """both：把 both 也算作数量。"""
     text = _NOT_CONTENT.sub(" ", _REF.sub(" ", _CITE.sub(" ", text)))
-    return [re.sub(r"\{,\}|[,\s\\]", "", m[0]).replace("−", "-").lower() for m in _NUMBER.finditer(text) if m[0]]
+    found = [(m.start(), m[0]) for m in _NUMBER.finditer(text) if m[0]] + ([(m.start(), m[0]) for m in _BOTH.finditer(text)] if both else [])
+    return [re.sub(r"\{,\}|[,\s\\]", "", x).replace("−", "-").lower() for _, x in sorted(found)]
 
 
 def _keys(rx, text: str) -> list[str]:
@@ -75,6 +78,8 @@ def classify(old: str, new: str, inside: str | None = None) -> dict:
     kinds, facts = [], []
     for kind, a, b in (("number", _numbers(old), _numbers(new)), ("cite", _keys(_CITE, old), _keys(_CITE, new)), ("cite", _keys(_REF, old), _keys(_REF, new))):
         got = _changed(a, b)
+        if got and kind == "number":  # “all three”改成“both”：写明改成了什么，而不是只说删去 three。单独增减 both 仍是措辞
+            got = _changed(_numbers(old, True), _numbers(new, True))
         if got:
             facts += [{"kind": kind, **x} for x in got]
             if kind not in kinds:

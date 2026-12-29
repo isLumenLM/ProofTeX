@@ -255,6 +255,7 @@ body.alt-drag .page { cursor: crosshair; }
 /* 论文页面也用深色：把画好的页面反相，标记改为提亮的叠法 */
 :root[data-theme="dark"] .page { box-shadow: 0 0 0 1px rgba(0, 0, 0, .3), 0 14px 34px rgba(0, 0, 0, .5); }
 :root[data-paper="dark"] .page { background: #242424; box-shadow: 0 0 0 1px rgba(255, 255, 255, .08); }
+:root[data-paper="dark"] .page::after { content: ""; position: absolute; inset: 0; background: rgba(0, 62, 52, .15); pointer-events: none; } /* 夜里的纸也带一点桌面的青色 */
 :root[data-paper="dark"] .page canvas { filter: invert(.86) hue-rotate(180deg); }
 :root[data-paper="dark"] #peek canvas { filter: invert(.8) hue-rotate(180deg); } /* 比底下的纸亮一层 */
 :root[data-paper="dark"] #peek { background: #333; color: #dde6e3; box-shadow: 0 0 0 1px rgba(205, 232, 225, .3), 0 14px 34px rgba(0, 0, 0, .7); } :root[data-paper="dark"] #peek .where { color: #a3b4af; }
@@ -385,7 +386,7 @@ body.resizing { cursor: col-resize; user-select: none; }
 .out-row:has(.out-go[aria-current="true"]) { --bg: color-mix(in srgb, var(--panel) 88%, var(--ink)); color: var(--ink); }
 /* 编号悬在左边，标题折行后和上一行的标题对齐；点线垫在最后一行底下，各行的点上下对齐 */
 .out-text { --no: 1.65em; flex: 1; min-width: 0; padding-left: var(--no); text-indent: calc(-1 * var(--no)); overflow-wrap: anywhere; text-wrap: pretty;
-  background: radial-gradient(circle at 1px 1px, color-mix(in srgb, var(--text) 48%, transparent) .8px, transparent 1.1px) right 4px bottom 3px / 6px 3px repeat-x; }
+  background: radial-gradient(circle at 1px 1px, color-mix(in srgb, var(--text) 48%, transparent) .8px, transparent 1.1px) right 4px bottom 3px / 6px 3px repeat-x padding-box content-box; }
 .out-text.plain { --no: 0px; }
 .out-in { padding: 3px 6px 3px 0; background: var(--bg); -webkit-box-decoration-break: clone; box-decoration-break: clone; }
 .out-go { cursor: pointer; outline: none; }
@@ -486,6 +487,8 @@ body.side-hidden:not(.no-project) #rail { display: flex; }
 .re-to .re { flex: 1; min-width: 0; }
 .re-to .quiet { height: 24px; padding: 0 6px; font-size: 12.5px; }
 .re-to + textarea { margin-top: 6px; }
+/* 审稿意见是寄来的信，不是作者的手迹：用印出来的字 */
+.review .body, .why-ask.review { font: 16px/1.55 var(--song); } .balloon.review .b-body, .review textarea[data-draft^="edit:"] { font: 15.5px/1.55 var(--song); }
 /* 作者写字的地方都是楷体 */
 #composer-body, #general-body, :is(.item, .balloon, #chg-pop) textarea { font: 17px/1.5 var(--kai); resize: none; field-sizing: content; min-height: calc(3em + 20px); max-height: 46vh; }
 .balloon textarea { font-size: 16.5px; }
@@ -542,7 +545,7 @@ textarea[data-draft^="reply:"] { min-height: 0 !important; }
 #filter-kinds button { height: 28px; padding: 0 9px; gap: 5px; font-size: 13px; background: transparent; color: var(--muted); }
 #filter-kinds button:hover { background: var(--wash); }
 #filter-kinds button[aria-pressed="true"] { background: var(--ink-soft); color: var(--ink); font-weight: 600; }
-#filter-kinds .n { font: 14px var(--song); } #filter-kinds .n:empty { display: none; }
+#filter-kinds button { align-items: baseline; line-height: 28px; } #filter-kinds .n { font: 14px/1 var(--song); } #filter-kinds .n:empty { display: none; }
 .filter-more { display: flex; align-items: center; gap: 10px; min-width: 0; margin-left: auto; }
 .filter-more select { min-width: 0; max-width: 170px; height: 28px; padding: 0 24px 0 9px; border-color: transparent; background-color: transparent; font-size: 13px; color: var(--muted); }
 .filter-more select:hover { background-color: var(--wash); border-color: transparent; } .filter-more label { white-space: nowrap; }
@@ -746,6 +749,10 @@ button.primary.danger:hover:not(:disabled) { background: #862219; }
 .w-sheet mark { background: linear-gradient(transparent 52%, rgba(255, 208, 40, .62) 52% 94%, transparent 94%) no-repeat 0 / 100% 100%; color: inherit; animation: w-mark .7s .3s ease-out backwards; -webkit-box-decoration-break: clone; }
 .w-sheet del { color: #ad3025; text-decoration-thickness: 1.5px; }
 .w-sheet ins { color: #1a6646; text-decoration-thickness: 1.5px; text-underline-offset: .22em; animation: w-in .4s 1.7s backwards; }
+.w-sheet table { width: 78%; margin: 1.9em auto 0; border-collapse: collapse; border-bottom: 1.5px solid; text-align: center; hyphens: none; }
+.w-sheet caption { padding-bottom: .5em; white-space: nowrap; }
+.w-sheet th { padding: .25em 0; border-top: 1.5px solid; border-bottom: 1px solid; font-weight: 400; } .w-sheet td { padding: .12em 0; } .w-sheet tr:nth-child(2) td { padding-top: .35em; } .w-sheet tr:last-child td { padding-bottom: .35em; }
+.w-sheet :is(th, td):first-child { padding-left: .5em; text-align: left; }
 .w-sheet .seal { display: block; width: 2.9em; height: 2.9em; margin: 2em 0 0 auto; animation: stamp .4s 2.3s cubic-bezier(.3, 0, .2, 1) backwards; }
 /* 不设 top：便签与被批注的那一行同高 */
 .w-note { position: absolute; left: calc(100% + 1.6em); width: 13.5em; margin-top: -.3em; color: var(--text); font: 1.02em/1.5 var(--kai); text-align: left; text-indent: 0; hyphens: none; word-break: keep-all; animation: w-in .4s .9s backwards; }

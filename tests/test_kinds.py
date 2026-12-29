@@ -15,6 +15,7 @@ class ClassifyTest(unittest.TestCase):
             ("a loss of $-0.3$", "a loss of $0.3$", ["number"]),
             ("on three datasets", "on two datasets", ["number"]),
             ("we use 1,000 runs", "we use 10{,}00 runs", ["number"]),
+            ("on A and B", "on both A and B", ["words"]),
             ("between 5 and 7", "between 7 and 5", ["number"]),
             ("see~\\cite{doe2020}", "see~\\cite{doe2020,roe2021}", ["cite"]),
             ("see Table~\\ref{tab:a}", "see Table~\\ref{tab:b}", ["cite"]),
@@ -38,6 +39,7 @@ class ClassifyTest(unittest.TestCase):
         got = of("A & 71.2 & 68.4", "A & 71.2 & 69.0", True)
         self.assertEqual(got, {"kinds": ["number", "float"], "facts": [{"kind": "number", "old": "68.4", "new": "69.0"}]})
         self.assertEqual(of("x 1,234 y", "x 1{,}234 y")["facts"], [])
+        self.assertEqual(of("across all three datasets", "across both datasets")["facts"], [{"kind": "number", "old": "three", "new": "both"}])
 
     def test_sections_and_context(self):
         """改动只落在公式或数字的一部分上时，也按完整的那一段判断；章节跟着 \\input 走。"""

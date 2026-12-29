@@ -146,9 +146,9 @@
         <p id="editor-note" class="error"></p>
         <textarea id="editor-text" rows="6" aria-label="LaTeX 源码" spellcheck="false"></textarea>
         <div class="row">
-          <button type="submit" class="primary" title="Ctrl+Enter">保存并编译</button>
+          <span id="editor-error" class="error grow" role="alert"></span>
           <button type="button" id="editor-cancel" title="Esc">取消</button>
-          <span id="editor-error" class="error" role="alert"></span>
+          <button type="submit" class="primary" title="Ctrl+Enter">保存并编译</button>
         </div>
       </form>
     </section>
@@ -242,6 +242,10 @@
           <mark><del>all three</del> <ins>both</ins> synthetic datasets</mark><span class="w-note" lang="zh-CN">表里只有两个数据集，改成一致。<span>已改为 both，和表 1 对得上了。</span></span>, and the gap widens as the
           number of training examples grows.</p>
         <p>We repeat every run with five random seeds and report the mean. The variance across seeds is small compared with the gap between the two methods.</p>
+        <table><caption>Table 1: Accuracy (%) on two synthetic datasets.</caption>
+          <tr><th>Method</th><th>Dataset A</th><th>Dataset B</th></tr>
+          <tr><td>Baseline</td><td>71.2</td><td>68.4</td></tr>
+          <tr><td>Ours</td><td>74.9</td><td>70.1</td></tr></table>
         <svg class="seal"><use href="#seal-ding"/></svg>
       </div>
     </div>
@@ -252,9 +256,9 @@
     <label for="commit-msg" class="where">这一版改了什么</label>
     <input id="commit-msg" type="text" placeholder="例如：按批注修改第 2 节" autocomplete="off">
     <div id="commit-info" class="where"></div>
-    <div class="row">
-      <button type="submit" class="primary">保存版本</button>
+    <div class="row end">
       <button type="button" id="commit-cancel">取消</button>
+      <button type="submit" class="primary">保存版本</button>
     </div>
     <div id="commit-error" class="error" role="alert"></div>
   </form>

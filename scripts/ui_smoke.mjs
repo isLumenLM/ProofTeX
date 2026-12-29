@@ -317,6 +317,8 @@ async function part1() {
   await cdp.click(`#out-list .out-final[data-key^="Introduction"], #out-list .out-final[data-key*="Introduction"]`);
   await cdp.waitFor(`document.querySelector("#out-list .s-final .out-final")?.getAttribute("aria-pressed") === "true"`, 8000, "标定稿").catch(() => {});
   await cdp.shot("01-progress");
+  const dots = await cdp.eval(`[...document.querySelectorAll("#out-list .out-text")].map((n) => getComputedStyle(n).backgroundClip)`);
+  check(dots.length && dots.every((c) => c === "content-box"), "目录的点线不会铺到编号底下，标题折行后也不露出来", dots);
   const prog = [sum0, await text("#out-sum"), cli("progress", "--json").sections.map((s) => [s.title, s.words, s.state])];
   check(/^已定稿 0 \/ \d+ 节，共 [\d,]+ [字词]$/.test(prog[0]) && prog[1].startsWith("已定稿 1 /") && prog[2].some(([t, , s]) => t.includes("Introduction") && s === "final"), "左侧能看进度、标定稿，命令行读到的一致", prog);
   const wide = (s) => cdp.eval(`document.querySelector("${s}").offsetWidth`);

@@ -1615,7 +1615,7 @@ const badge = (c) => el("span", { class: `badge st-${c.status} ${asks(c) ? "asks
 function balloon(c) {
   const last = c.replies.at(-1), active = ui.active === c.id, full = active && inNote();
   const editing = full && ui.editing === c.id, since = ui.fresh?.id === c.id ? Math.round(performance.now() - ui.fresh.at) : 1e4;
-  const b = el("div", { class: `balloon st-${c.status}${active ? " active" : ""}${since < 900 ? " fresh" : ""}`, style: since < 900 ? `--since:-${since}ms` : null, "data-id": c.id, tabindex: "0" },
+  const b = el("div", { class: `balloon st-${c.status}${c.review ? " review" : ""}${active ? " active" : ""}${since < 900 ? " fresh" : ""}`, style: since < 900 ? `--since:-${since}ms` : null, "data-id": c.id, tabindex: "0" },
     c.status !== "pending" || asks(c) ? el("div", { class: "b-head" }, badge(c),
       handled(c) && !full ? el("button", { type: "button", class: "b-ok", title: "改得没问题，标为已解决", onclick: () => closeComment(c).catch(fail) }, icon("check"), "确认") : null) : null,
     c.review ? el("div", { class: "rv-from", text: reviewLabel(c.review) }) : null,
@@ -1735,6 +1735,7 @@ function arrangeAll(pages) {
 function arrange(info) {
   const page = info.el.offsetLeft, wide = info.el.offsetWidth, high = info.el.offsetHeight, slip = ui.slip?.info === info ? ui.slip : null, seen = new Map();
   let over = 0, open = false;
+  const off = info.row.getBoundingClientRect().top - $("viewer").getBoundingClientRect().top + $("viewer").scrollTop, crisp = (y) => Math.round(y + off) + 0.5 - off; // 引线正好占一行像素，不发虚
   info.spill = false;
   for (const isLeft of [true, false]) {
     const own = info.notes.find((n) => (n.side === info.left) === isLeft), all = [...(own?.items || [])];
@@ -1754,7 +1755,7 @@ function arrange(info) {
     }
     const near = own ? own.side.offsetLeft + (isLeft ? own.side.offsetWidth : 0) : 0, edge = page + (isLeft ? -2 : wide + 2);
     all.forEach((it, i) => {
-      const y = it.y * info.scale + 1, x = page + (isLeft ? it.rect[0] * info.scale - it.gap : it.rect[2] * info.scale + it.gap), end = it === slip ? slip.x : near;
+      const y = crisp(it.y * info.scale + 0.5), x = page + (isLeft ? it.rect[0] * info.scale - it.gap : it.rect[2] * info.scale + it.gap), end = it === slip ? slip.x : near;
       const turn = isLeft ? Math.max(edge, end) : Math.min(edge, end), d = `M${x},${y} L${turn},${y} L${end},${tops[i] + 20}`;
       it.line.setAttribute("d", d);
       if (it === slip) return;
@@ -1946,7 +1947,7 @@ function changeReasons(hs) {
 /** 平时一行，选中这处修改时展开 AI 的答复。 */
 function reasonLine(c, active) {
   const said = active && c.replies.filter((r) => r.actor === "agent").at(-1);
-  const box = el("div", { class: "why", title: `${c.id}，单击查看这条批注` }, el("div", { class: "why-ask" }, el("span", { class: "who", text: "按批注改：" }), ...talk(c.body)),
+  const box = el("div", { class: "why", title: `${c.id}，单击查看这条批注` }, el("div", { class: `why-ask${c.review ? " review" : ""}` }, el("span", { class: "who", text: "按批注改：" }), ...talk(c.body)),
     said ? el("div", {}, el("span", { class: "who", text: `${said.agent_name || "AI"}：` }), ...talk(said.text)) : null);
   box.addEventListener("click", (ev) => {
     if (!active || !window.getSelection().isCollapsed) return; // 先选中这处修改，再点才去看批注
@@ -2500,7 +2501,7 @@ const commentCard = (c) => {
 
 function renderComment(c) {
   const a = c.anchor || {}, active = ui.active === c.id, here = active && !inNote(), closed = c.status === "resolved";
-  const li = listItem(closed ? "closed" : "", c.id, () => select(c.id, { scrollDoc: true }),
+  const li = listItem([closed && "closed", c.review && "review"].filter(Boolean).join(" "), c.id, () => select(c.id, { scrollDoc: true }),
     el("div", { class: "head" }, badge(c), el("span", { class: "grow" }),
       el("span", { class: "where", title: a.file ? place(a.file, a.line_start) : "", text: a.page ? `第 ${startOf(c)?.page || a.page} 页` : a.file ? place(a.file, a.line_start) : c.change ? place(c.change.file) : "整篇稿件" })));
   if (c.review) li.append(el("div", { class: "rv-from", text: reviewLabel(ui.reviewOnly ? { ...c.review, reviewer: "" } : c.review) }));
@@ -2512,9 +2513,9 @@ function renderComment(c) {
   li.append(el("div", { class: "body" }, here ? replyButton(c, 0) : null, ...talk(c.body)));
   if (handled(c) && a.note === "rewritten" && !c.change && active) li.append(el("div", { class: "now" }, el("span", { class: "who", text: "现在：" }), a.source_text));
   if (c.replies.length) li.append(commentThread(c, here));
+  if (active) li.append(el("div", { class: "source", title: "对 AI 说起这条批注时可以用这个编号", text: [c.id, a.file && place(a.file, a.line_start)].filter(Boolean).join("，") }));
   if (c.review) li.append(responseBox(c, here));
   if (!active) return li;
-  li.append(el("div", { class: "source", title: "对 AI 说起这条批注时可以用这个编号", text: [c.id, a.file && place(a.file, a.line_start)].filter(Boolean).join("，") }));
   if (here) li.append(...commentActions(c));
   return li;
 }
