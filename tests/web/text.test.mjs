@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { mergeLineRects } from "../../prooftex/web/geometry.js";
-import { allMatches, byEnds, restOnPage, squash, tidy, withGaps, places, searchable } from "../../prooftex/web/text.js";
+import { allMatches, byEnds, restOnPage, squash, tidy, withGaps, acrossPages, places, searchable } from "../../prooftex/web/text.js";
 
 test("查找忽略空白、换行和大小写，并能对应回原文位置", () => {
   const { text, map } = squash(["The Loss ", "is\n de", "fined"]);
@@ -89,4 +89,14 @@ test("修订稿里，删去的字夹在中间也找得到整句，只标要找�
   assert.deepEqual(read("experiments can be repeated cheaply"), [["experiments can be repeated", "cheaply"]]);
   assert.deepEqual(read("because experiments can", []), []);
   assert.deepEqual(read("machine, in model"), []);
+});
+
+test("跨页的一句：认前一页的行末和后一页的行首，隔着页码、脚注和页眉也行", () => {
+  const P = (lines) => searchable(lines, lines.map(() => true)), one = ["We show that the loss is", "bounded by the opti-", "1 A footnote of this page.", "12"], two = ["SHORT TITLE", "misation error in all cases.", "Then we stop."];
+  const read = (want, a = one, b = two) => { const pages = [P(a), P(b)], hit = acrossPages(...pages, want); return hit && hit.map(([k, z], i) => { const m = pages[i].map, s = [a, b][i]; return s.slice(m[k][0], m[z - 1][0] + 1).map((l, n, all) => l.slice(n ? 0 : m[k][1], n === all.length - 1 ? m[z - 1][2] : undefined)).join(" "); }); };
+  assert.deepEqual(read("bounded by the optimisation error"), ["bounded by the opti", "misation error"]);
+  assert.deepEqual(read("we can also be sure of it", ["so we can also"], ["be sure of it now"]), ["we can also", "be sure of it"]);
+  assert.equal(read("bounded by the footnote"), null);
+  assert.equal(read("loss is bounded by"), null); // 整句都在同一页上，不归这里管
+  assert.equal(read("alsobe sure of", ["so we can also"], ["be sure of it now"]), null);
 });

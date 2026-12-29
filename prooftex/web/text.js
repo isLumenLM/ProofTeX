@@ -102,7 +102,8 @@ const LATIN = /[a-z0-9]/, UPPER = /\p{Lu}/u;
  */
 export function searchable(parts, ends = []) {
   let text = "", gap = "", last = "";
-  const map = [], apart = [];
+  const map = [], apart = [], first = [], dash = []; // first[k]：第 k 个字是一行的开头；dash[k]：它前面是连字符
+  let fresh = true;
   parts.forEach((s, p) => {
     let i = 0;
     for (const c of s) {
@@ -114,14 +115,42 @@ export function searchable(parts, ends = []) {
       for (const x of plain) {
         apart[map.length] = gap === " " && LATIN.test(x) && LATIN.test(text.at(-1) || "") && !(UPPER.test(c) && UPPER.test(last)); // 小型大写的首字母后面常多出一个空格
         text += x;
+        first[map.length] = fresh;
+        dash[map.length] = gap === "-";
+        fresh = false;
         for (let n = 0; n < x.length; n++) map.push([p, from, i]);
         gap = "";
       }
       if (plain) last = c;
     }
-    if (ends[p]) gap ||= " ";
+    if (ends[p]) { gap ||= " "; fresh = true; }
   });
-  return { text, map, apart };
+  dash[map.length] = gap === "-";
+  return { text, map, apart, first, dash };
+}
+
+/** 要找的字：joint[i] 为真时，第 i 个字前面本来就有空格或连字符。 */
+function sought(value) {
+  const { text: want, map } = searchable([value]), joint = map.map((m, i) => i > 0 && m[1] > map[i - 1][2]);
+  /** 页上从 k 起的 n 个字，和要找的从 i 起的 n 个字，词是不是断在一样的地方。 */
+  const fits = ({ apart }, i, k, n) => { for (let d = 0; d < n; d++) if (apart[k + d] && i + d && !joint[i + d]) return false; return true; };
+  return { want, joint, fits };
+}
+
+/**
+ * 跨页的一句：前半在这一页某行的末尾，后半在下一页某行的开头。中间隔着页码、脚注和页眉，所以认行，不要求紧挨着。
+ * 返回 [这一页上的 [起, 止], 下一页上的 [起, 止]]，没有时为 null。
+ */
+export function acrossPages(page, next, value) {
+  const { want, joint, fits } = sought(value), long = page.text.length;
+  for (let n = want.length > 7 ? want.length - 2 : 0; n > 1; n--) {
+    const ends = (k) => (k + n === long || page.first[k + n]) && long - k - n < 2500 && (joint[n] || page.dash[k + n] || !LATIN.test(want[n])) && fits(page, 0, k, n);
+    const a = allMatches(page.text, want.slice(0, n)).findLast(ends);
+    if (a === undefined) continue;
+    const b = allMatches(next.text, want.slice(n)).find((k) => next.first[k] && k < 400 && fits(next, n + 1, k + 1, want.length - n - 1));
+    if (b !== undefined) return [[a, a + n], [b, b + want.length - n]];
+  }
+  return null;
 }
 
 /**
@@ -130,13 +159,11 @@ export function searchable(parts, ends = []) {
  * edits 为这一页上的改动 [{ parts: 删去或新加的各段, sides: [改前, 改后] }]。
  */
 export function places(page, value, edits = []) {
-  const { text, apart } = page, { text: want, map } = searchable([value]);
+  const { text } = page, { want, joint, fits } = sought(value);
   if (!want) return [];
-  const joint = map.map((m, i) => i > 0 && m[1] > map[i - 1][2]); // 要找的字里，这个字前面本来就有空格或连字符
-  const fits = (i, k, n) => { for (let d = 0; d < n; d++) if (apart[k + d] && i + d && !joint[i + d]) return false; return true; };
   const out = [];
   for (let k = text.indexOf(want); k >= 0; k = text.indexOf(want, k + 1)) {
-    if (k >= (out.at(-1)?.[0][1] ?? 0) && fits(0, k, want.length)) out.push([[k, k + want.length]]);
+    if (k >= (out.at(-1)?.[0][1] ?? 0) && fits(page, 0, k, want.length)) out.push([[k, k + want.length]]);
   }
   if (want.length < 8 || !edits.length) return out;
   const pure = edits.map((e) => ({ parts: new Set(e.parts.map((x) => searchable([x]).text)), sides: e.sides.map((x) => searchable([x])) }));
@@ -150,13 +177,13 @@ export function places(page, value, edits = []) {
   const walk = (i, k, gaps) => {
     let n = 0;
     while (i + n < want.length && text[k + n] === want[i + n]) n++;
-    if (i + n === want.length) return fits(i, k, n) ? [[k, k + n]] : null;
+    if (i + n === want.length) return fits(page, i, k, n) ? [[k, k + n]] : null;
     if (gaps > 5) return null;
     const cuts = Array.from({ length: n }, (_, d) => n - d); // 在哪个字之后断开：先试两个词之间
     for (const m of [...cuts.filter((d) => joint[i + d]), ...cuts.filter((d) => !joint[i + d])]) {
       for (let e = k + m + 1; e < Math.min(text.length, k + m + 600); e++) {
         if (text[e] !== want[i + m] || !passed(text.slice(k + m, e))) continue;
-        const rest = fits(i, k, m) && walk(i + m, e, gaps + 1);
+        const rest = fits(page, i, k, m) && walk(i + m, e, gaps + 1);
         if (rest) return [[k, k + m], ...rest];
       }
     }

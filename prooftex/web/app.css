@@ -226,8 +226,8 @@ main { flex: 1; display: flex; min-height: 0; position: relative; }
 .page .overlay { position: absolute; inset: 0; z-index: 3; pointer-events: none; mix-blend-mode: multiply; }
 body.alt-drag .page .textLayer { pointer-events: none; }
 body.alt-drag .page { cursor: crosshair; }
-::highlight(find) { background: rgba(80, 150, 220, .35); }
-::highlight(find-now) { background: rgba(30, 110, 200, .6); }
+::highlight(find) { background: rgba(80, 150, 220, .3); }
+::highlight(find-now) { background: rgba(30, 110, 200, .5); }
 
 /* 以下标记都不拦截鼠标，以免挡住文字拖选；单击由脚本按坐标判断。纸面始终是白的，颜色不随外观变化。
    批注像荧光笔划在字的下半截：不糊住字，也不和修订的删除线、下划线打架；指到它时才涂满。 */
@@ -240,6 +240,7 @@ body.alt-drag .page { cursor: crosshair; }
 .hl.done, .hl-bar.done { opacity: .4; }
 .hl.handled:not(.region, .hover, .active) { background: linear-gradient(transparent 50%, rgba(255, 208, 40, .3) 50% 96%, transparent 96%); }
 .hl.pending-new { background: rgba(255, 204, 40, .5); }
+#pages.seeking .hl { opacity: .28; } /* 查找时批注退后，黄和蓝不混成绿 */
 .drag-box { position: absolute; border: 1.5px dashed #1b5a77; background: rgba(27, 90, 119, .08); }
 .line-add { position: absolute; z-index: 5; display: grid; place-items: center; width: 22px; height: 22px; margin: -1px; padding: 0; border-radius: 50%; background: #1b5a77; color: #fff; cursor: pointer; }
 .line-add:hover:not(:disabled) { background: #144862; }

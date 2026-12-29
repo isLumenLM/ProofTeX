@@ -868,17 +868,25 @@ function showZoom() { $("zoom-label").textContent = `${Math.round((glass.frame ?
 function onPageVisible(entries) {
   for (const e of entries) {
     const info = ui.pages.find((p) => p.el === e.target);
-    if (info && !e.isIntersecting) releaseFar();
-    if (!info || !e.isIntersecting) continue;
-    (info.rendered ? paint(info) : renderPage(info)).catch((err) => { if (ui.pages.includes(info)) console.error(err); });
+    if (info && !e.isIntersecting) {
+      if (info.rendered && !info.textReady && passed(info)) info.painting?.task.cancel(); // 飞快翻过去的，画到一半就停
+      releaseFar();
+    }
+    if (info && e.isIntersecting) show(info);
   }
 }
+
+const show = (info) => (info.rendered ? paint(info) : renderPage(info)).catch((err) => { if (ui.pages.includes(info)) console.error(err); });
+/** 还没画完，人已经翻过去了。 */
+const passed = (info) => ui.pages.includes(info) && !onScreen(info, 1000);
+/** 停下来时补一遍：眼前和前后的页面都要画好。 */
+const fillIn = () => { for (const p of ui.pages) if (!p.rendered && onScreen(p, 800)) show(p); };
 
 /** 长论文：离得远的页面释放画布，避免占用几个 GB 的内存；滚动回来时重画。 */
 function releaseFar() {
   const cur = currentPage()?.num || 1;
   for (const p of ui.pages) {
-    if (!p.textReady || Math.abs(p.num - cur) <= 8) continue;
+    if (!(p.textReady || p.paintedAt) || Math.abs(p.num - cur) <= 8) continue;
     p.painting?.task.cancel();
     p.canvas.width = 0;
     p.text.replaceChildren();
@@ -915,7 +923,8 @@ async function repaint() {
 async function renderPage(info) {
   info.rendered = true;
   await paint(info);
-  const words = await info.page.getTextContent();
+  const words = passed(info) || await info.page.getTextContent();
+  if (passed(info)) { info.rendered = false; return; }
   info.textBase = info.base;
   info.text.style.setProperty("--scale-factor", info.textBase); // 自己有这个值，页面的比例再变也传不到每个字上
   sizeText(info);
@@ -4672,6 +4681,7 @@ on("viewer", "mousedown", onMouseDown);
 on("pages", "dblclick", (ev) => setTimeout(() => commentDouble(ev), 0));
 on("pages", "pointerleave", () => { ui.mouse = null; showObjectHover(null, null); hideLineAdd(); pointAt(null); pointLink(null, null); });
 on("viewer", "scroll", updatePageLabel);
+on("viewer", "scrollend", fillIn);
 window.addEventListener("popstate", onTravel);
 on("btn-back", "click", () => history.back());
 on("build-fix", "click", () => fixError().catch(fail));

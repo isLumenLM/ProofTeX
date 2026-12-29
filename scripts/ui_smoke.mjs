@@ -1389,6 +1389,31 @@ async function part3() {
   await cdp.clickAt(...tail);
   await cdp.waitFor(`document.querySelector('.balloon[data-id="C001"].active')`, 3000, "点后一页的高亮");
   check(true, "点后一页上的那部分，也能选中这条批注");
+  {
+    await cdp.key("f", "KeyF", 2);
+    await cdp.waitFor(`!document.getElementById("find-bar").hidden`, 3000, "查找栏");
+    await cdp.type("#find-text", quote.split(" ").slice(3, -3).join(" "));
+    await cdp.waitFor(`document.getElementById("find-count").textContent === "1 / 1"`, 8000, "跨页的整句");
+    await sleep(400);
+    const found = await cdp.eval(`[...CSS.highlights.get("find-now")].map((r) => [r.startContainer.parentElement.closest(".page").dataset.page, String(r).trim().replace(/\\s+/g, " ")])`);
+    check(found.length === 2 && found[0][0] === "1" && found[1][0] === "2" && quote.replace(/\W/g, "").includes(found.map((x) => x[1]).join("").replace(/\W/g, "")), "跨页的整句查得到，两页上的两段都标出", found);
+    const back = `getComputedStyle(document.querySelector('.hl[data-id="C001"]')).opacity`, dim = await cdp.eval(back);
+    await cdp.shot("14b-find-across");
+    await cdp.key("Escape");
+    check(dim < 0.5 && await cdp.eval(back) === "1", "查找时批注的黄色退后，关掉查找再回来", dim);
+  }
+
+  step("飞快翻页");
+  {
+    await cdp.eval(`(async () => { const v = document.getElementById("viewer"); for (let i = 0; i < 15; i++) { v.scrollTop = i % 2 ? 0 : v.scrollHeight; await new Promise(requestAnimationFrame); } })()`);
+    const t0 = Date.now(), read = `(() => { const v = document.getElementById("viewer").getBoundingClientRect(), seen = [...document.querySelectorAll(".page")].filter((p) => { const r = p.getBoundingClientRect(); return r.bottom > v.top + 40 && r.top < v.bottom - 40; }); return seen.length > 0 && seen.at(-1).dataset.page > "1" && seen.every((p) => p.dataset.rendered && p.querySelector("canvas") && p.querySelector(".textLayer span")); })()`;
+    const ok = await cdp.waitFor(read, 5000, "停下后的页面").catch(() => false);
+    check(ok, "来回猛翻后停下，眼前的页面有画面也能选字", Date.now() - t0);
+    await sleep(500);
+    check(await cdp.eval(`[...document.querySelectorAll('.page[data-rendered]')].every((p) => p.querySelectorAll("canvas").length === 1 && p.querySelectorAll(".textLayer").length === 1)`), "翻过去又翻回来，页面不重复画");
+    await cdp.eval(`document.querySelector('.page[data-page="2"] .hl[data-id="C001"]').scrollIntoView({ block: "center" })`);
+    await waitRendered(cdp, 1);
+  }
 
   step("修订稿还没排好时");
   await cdp.eval(`(() => { const f = window.fetch; window.fetch = async (u, o) => { if (String(u).startsWith("/api/markup")) await new Promise((r) => setTimeout(r, 5000)); return f(u, o); }; })()`);
