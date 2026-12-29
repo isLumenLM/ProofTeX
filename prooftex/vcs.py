@@ -156,7 +156,7 @@ _log_at = functools.lru_cache(maxsize=32)(_log)  # 从同一个提交往前看�
 
 
 def change_counts(root: Path, out_dir: str, limit: int = 60, extra=()) -> dict[str, int]:
-    """每个版本相对它的上一版改了几处：{sha: 处数}。合并提交没有自己的改动，不计。"""
+    """每个版本相对它的上一版改了几处：{sha: 处数}，和逐处列出时（_hunks）数得一样。合并提交没有自己的改动，不计。"""
     code, out = _run(root, "log", f"-n{limit}", "-p", "-U0", "--no-color", "--no-ext-diff", "--format=%x1e%H", "--",
                      *_specs(root, extra), *_skip(out_dir), check=False)
     if code != 0:
@@ -164,8 +164,23 @@ def change_counts(root: Path, out_dir: str, limit: int = 60, extra=()) -> dict[s
     counts = {}
     for rec in out.split("\x1e")[1:]:
         sha, _, body = rec.partition("\n")
-        counts[sha.strip()] = len(re.findall(r"^@@ ", body, re.M))
+        counts[sha.strip()] = sum(_count(old, new) for old, new in _pieces(body))
     return counts
+
+
+def _pieces(diff: str):
+    """git log -p -U0 里文本文件的每一段：(原来的几行, 现在的几行)。"""
+    for part in re.split(r"^diff --git ", diff, flags=re.M)[1:]:
+        head, *blocks = re.split(r"^@@ .*\n", part, flags=re.M)
+        names = re.findall(r"^(?:---|\+\+\+) \"?(.+?)\"?\t?$", head, re.M)
+        if any(n.lower().endswith(TEXT_EXT) for n in names):
+            for block in blocks:
+                rows = block.replace("\r\n", "\n").splitlines(keepends=True)
+                yield "".join(r[1:] for r in rows if r[0] == "-"), "".join(r[1:] for r in rows if r[0] == "+")
+
+
+def _count(old: str, new: str) -> int:
+    return 0 if old == new else len(_split(old, new)) if old and new else 1
 
 
 def dirty_files(root: Path, out_dir: str, extra=()) -> list[str]:

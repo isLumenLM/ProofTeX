@@ -26,7 +26,7 @@
 }
 :root[data-theme="dark"] {
   --desk: #131c1b; --panel: #1a2524; --slip: #243230;
-  --text: #dde6e3; --muted: #a3b4af; --faint: #8b9e99;
+  --text: #dde6e3; --muted: #aabbb6; --faint: #8b9e99;
   --line: rgba(205, 232, 225, .17); --line-soft: rgba(205, 232, 225, .09);
   --wash: rgba(205, 232, 225, .075); --wash-2: rgba(205, 232, 225, .15);
   --ink: #8fc6d8; --ink-soft: rgba(143, 198, 216, .15); --fill: #2c6e8c; --fill-hover: #37809f;
@@ -118,7 +118,7 @@ body:not([data-build]) #nav-box, body[data-build=""] #nav-box { visibility: hidd
 #toolbar > #ver-box { flex: 0 1 auto; min-width: 0; gap: 4px; }
 #btn-versions { flex: 0 1 auto; min-width: 74px; max-width: 270px; gap: 7px; background: transparent; }
 #btn-commit { flex: none; }
-#btn-versions:hover, #btn-versions[aria-expanded="true"] { background: var(--wash-2); }
+#btn-versions:hover, #btn-versions[aria-expanded="true"] { background: var(--wash-2); } #btn-versions:is(:hover, [aria-expanded="true"]) .where { color: var(--text); }
 #btn-versions .i { width: 13px; height: 13px; color: var(--muted); }
 #ver-label { overflow: hidden; text-overflow: ellipsis; }
 /* 三种墨：既是图例，也是开关。关掉的只剩一个空框 */
@@ -395,6 +395,7 @@ body.resizing { cursor: col-resize; user-select: none; }
 .out-no { display: inline-block; width: var(--no); text-indent: 0; }
 .out-n { position: relative; z-index: 2; top: -6px; min-width: 14px; height: 17px; margin: -6px 0 -6px 2px; padding: 0 3px; border-radius: 0; background: linear-gradient(transparent 46%, var(--m) 46% 94%, transparent 94%); font: 13px/17px var(--song); text-indent: 0; color: var(--text); }
 .out-n:hover:not(:disabled) { background: var(--m); }
+.out-n::before, .edge button::before { content: ""; position: absolute; inset: -6px -3px; } .edge button::before { inset: -10px -7px -10px 0; } /* 看着小，点起来不小 */
 .c-open { --m: color-mix(in srgb, var(--hi) 62%, transparent); } .c-review { --m: color-mix(in srgb, var(--ins) 26%, transparent); }
 /* 印在字数左边：没定稿时不占地方，指到这一行才在点线上露出来 */
 .out-end { position: relative; flex: none; display: flex; align-items: baseline; margin-left: 4px; }
@@ -476,6 +477,7 @@ body.side-hidden:not(.no-project) #rail { display: flex; }
 .thread li.author .who { font-weight: 400; color: var(--muted); }
 .thread li, .body, .b-body, .b-reply { position: relative; }
 .re-btn { float: right; height: 24px; margin: 0 -6px 0 8px; padding: 0 6px; border: 0; background: none; color: var(--muted); font: 12.5px/1 var(--sans); }
+.balloon .re-btn { margin-right: 0; } /* 页边的字框会裁掉伸出去的部分 */
 .re-btn:hover:not(:disabled), .re-btn:focus-visible { color: var(--ink); background: var(--wash); }
 @media (hover: hover) { /* 指到哪一句，才在那一句的右端出现“回复” */
   .re-btn { position: absolute; top: 0; right: 0; float: none; box-shadow: -10px 0 8px -2px var(--slip); background: var(--slip); }

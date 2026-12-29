@@ -134,6 +134,31 @@ class GitTest(_Env):
         log = vcs.log(root)
         self.assertEqual(vcs.change_counts(root, "build")[log[0]["sha"]], 2)  # 编译输出不算
 
+    def test_change_counts_match_the_list(self):
+        """版本菜单里写的“改了几处”，和点开后列出的一样多。"""
+        root = self.tmp / "p"
+        line = "Observation {} shows that the value stays stable when the trial is repeated under the same conditions between two runs of the model."
+        old = [line.format(i) for i in range(6)]
+        self.write(root / "main.tex", "\n".join(old) + "\n")
+        self.write(root / "节 1.tex", "alpha\nbeta\n")
+        self.write(root / "notes.md", "a\n")
+        git(root, "init", "-q")
+        git(root, "add", "-A")
+        git(root, "commit", "-qm", "init")
+        new = [x.replace("shows", "clearly indicates").replace("two runs", "three runs") if i % 3 == 1 else x for i, x in enumerate(old)]
+        self.write(root / "main.tex", "\n".join(new) + "\nA new line.\n")
+        self.write(root / "节 1.tex", "alpha\n--- gamma\n")
+        self.write(root / "notes.md", "b\n")
+        git(root, "commit", "-qam", "two")
+        (root / "节 1.tex").unlink()
+        git(root, "commit", "-qam", "three")
+        shas = [c["sha"] for c in vcs.log(root)]
+        counts = vcs.change_counts(root, "build")
+        for base, head in ((shas[1], shas[0]), (shas[2], shas[1])):
+            files = vcs.load(root, head, [f for f in vcs.files_at(root, head) if f.lower().endswith(vcs.TEXT_EXT)])
+            self.assertEqual(counts[head], len(vcs.compare(root, base, files, whole=True)))
+        self.assertEqual([counts[s] for s in shas[:2]], [1, 7])
+
     def test_compare_hunks(self):
         root = self.tmp / "p"
         self.write(root / "main.tex", "a\nb\nc\nd\n")
