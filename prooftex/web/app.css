@@ -567,9 +567,11 @@ textarea[data-draft^="reply:"] { min-height: 0 !important; }
 .rv-head { margin: 0 20px; padding: 20px 0 6px; border-bottom: 1px solid var(--line); font: 18px/1.5 var(--song); }
 .sec-head { position: sticky; top: -1px; z-index: 3; display: flex; align-items: baseline; gap: 10px; margin: 0 0 0 8px; padding: 14px 14px 7px 12px; background: linear-gradient(var(--line), var(--line)) 12px 100% / calc(100% - 26px) 1px no-repeat var(--panel); font: 17px/1.4 var(--song); } /* 往下翻时停在顶上，总知道在哪一节 */
 .item + .sec-head { margin-top: 10px; }
-.sec-head .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .sec-head .no { flex: none; } .sec-head .where { flex: none; font: 14px/20px var(--song); }
+.sec-go { display: flex; flex: 1; justify-content: flex-start; align-items: baseline; gap: 10px; min-width: 0; height: auto; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; }
+button.sec-go:hover:not(:disabled) { background: none; color: var(--ink); }
+.sec-head .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .sec-head .no { flex: none; } .sec-head .where { flex: none; font: 14px/20px var(--song); }
 .sec-head + .item::before { display: none; }
-#change-list .item { scroll-margin-top: 56px; }
+.list:has(> .sec-head) > .item { scroll-margin-top: 56px; }
 .item.change > :first-child:is(.diff, .facts), .kept-mark + :is(.diff, .facts), .item.idle > .head + :is(.diff, .facts) { margin-top: 0; }
 .head .rv-no { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 14px/20px var(--song); color: var(--text); } .resp-none { margin-top: 6px; }
 .resp { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line); font: 13.5px/1.6 var(--sans); }

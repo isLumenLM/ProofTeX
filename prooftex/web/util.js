@@ -109,8 +109,8 @@ export function slide(list) {
 /** 列表里的这一条整条露出来；已经看得见就不动。 */
 export function expose(li) {
   if (!li?.checkVisibility()) return;
-  const r = li.getBoundingClientRect(), box = li.parentElement.getBoundingClientRect();
-  if ((r.top < box.top - 1 || r.bottom > box.bottom + 1) && (r.height < box.height || r.top > box.top)) li.scrollIntoView({ block: "nearest" });
+  const r = li.getBoundingClientRect(), box = li.parentElement.getBoundingClientRect(), over = li.parentElement.querySelector(".sec-head")?.offsetHeight || 0; // 停在顶上的章节标题会盖住一截
+  if ((r.top < box.top + over - 1 || r.bottom > box.bottom + 1) && (r.height < box.height - over || r.top > box.top)) li.scrollIntoView({ block: "nearest" });
 }
 
 /** 等它的动画放完再拿掉；所在的地方没有显示、关了动画时，马上拿掉。 */

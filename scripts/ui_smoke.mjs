@@ -459,7 +459,7 @@ async function part1() {
   await cdp.click("#btn-general");
   await cdp.type("#general-body", "全文语气更克制一些。");
   await cdp.click('#general-form button[type="submit"]');
-  await cdp.waitFor(`document.querySelector('#comment-list .item[data-id="C003"]')?.textContent.includes("整篇稿件")`, 5000, "整篇批注");
+  await cdp.waitFor(`document.querySelector('#comment-list .item[data-id="C003"]') && document.getElementById("comment-list").textContent.includes("整篇稿件")`, 5000, "整篇批注");
   check(true, "可以对整篇稿件提要求");
 
   step("AI 用命令行读批注、回复");
@@ -484,6 +484,12 @@ async function part1() {
   await cdp.click('#comment-list .item[data-id="C003"] button.primary');
   await sleep(800);
   check(ai("comments").stdout.includes("作者后续说：要改"), "作者回复后，AI 能读到");
+  const groups = await cdp.eval(`(() => { const out = []; for (const n of document.querySelectorAll("#comment-list > li")) if (n.matches(".sec-head")) out.push([n.textContent]); else out.at(-1).push(n.dataset.id); return out; })()`);
+  check(JSON.stringify(groups) === JSON.stringify([["2Method and Results 方法与结果第 1 页", "C002", "C001"], ["整篇稿件", "C003"]]), "批注也按论文的章节分开，整篇的单列", groups);
+  await cdp.eval(`document.getElementById("viewer").scrollTop = 1e6`);
+  await sleep(500);
+  await cdp.click("#comment-list .sec-go");
+  check(await cdp.waitFor(`(() => { const v = document.getElementById("viewer").getBoundingClientRect(), n = [...document.querySelectorAll('.page[data-page="1"] .textLayer span')].find((x) => x.textContent.startsWith("Method and")); const y = n.getBoundingClientRect().top - v.top; return y > -5 && y < 260; })()`, 4000, "到那一节").catch(() => false), "点章节标题，论文翻到那一节");
   const tags = await cdp.eval(`[...document.querySelectorAll("#comment-list .item")].map((n) => { const b = n.querySelector(".badge"); return [n.dataset.id, b.textContent, b.offsetWidth > 1]; })`);
   check(tags.length === 3 && tags.every(([, t, seen]) => seen === (t !== "待处理")), "没动过的批注不写“待处理”，有变化的才标出来", JSON.stringify(tags));
   const startOut = ai("start", "--agent", "Codex").stdout;
@@ -635,7 +641,7 @@ async function part1() {
   check(await cdp.waitFor(`!document.querySelector("#comment-list .item.active")`, 2000, "收起").catch(() => false), "Esc 收起列表里展开的一条");
   await cdp.eval(`(() => { const l = document.getElementById("comment-list"); l.style.paddingBottom = "1500px"; l.scrollTop = 0; l.querySelector(".item").click(); })()`);
   await sleep(400);
-  await cdp.eval(`(() => { const l = document.getElementById("comment-list"); l.scrollTop += ${rowTop} - l.getBoundingClientRect().top - 40; })()`);
+  await cdp.eval(`(() => { const l = document.getElementById("comment-list"); l.scrollTop += ${rowTop} - l.getBoundingClientRect().top - 70; })()`); // 章节标题停在顶上，占 46
   await sleep(200);
   const rowWas = [await cdp.eval(rowTop), await cdp.eval(`document.getElementById("comment-list").scrollTop`), await cdp.eval(`document.querySelectorAll("#comment-list .item")[0].classList.contains("active")`)];
   await cdp.eval(`document.querySelectorAll("#comment-list .item")[1].click()`);

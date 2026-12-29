@@ -551,6 +551,7 @@ async function loadExtras(buildId, view) {
   const [{ objects }, { outline }] = await Promise.all([api(`/api/objects/${buildId}${viewQuery(view)}`), api(`/api/outline/${buildId}${viewQuery(view)}`)]);
   if (ui.docKey !== `${buildId}:${view || ""}`) return;
   Object.assign(ui, { objects, outline });
+  renderLists(); // 知道了有哪些章节，列表照着分开
   bindSoon();
   ui.secAt = ui.secPin = null;
   showSection();
@@ -2547,7 +2548,7 @@ function renderCommentList() {
   $("btn-close-all").dataset.handled = ready || "";
   $("ai-hint").hidden = !nOpen || aiRunning() || all.some((c) => c.replies.some((r) => r.actor === "agent")); // 用过一次就不再提示
   $("show-closed-box").hidden = all.length === nOpen;
-  const cards = ui.reviewOnly ? reviewCards() : inOrder(visibleComments()).map(commentCard);
+  const cards = ui.reviewOnly ? reviewCards() : bySection(inOrder(visibleComments()), sectionAt, commentCard);
   if (cards.length) return fill($("comment-list"), cards);
   $("comment-list").replaceChildren(all.length
     ? el("li", { class: "guide done" }, seal("qi"), el("strong", { text: "批注都处理完了" }), "继续在 PDF 上选中文字，可以写新的批注。")
@@ -2559,18 +2560,37 @@ function renderCommentList() {
       el("p", { style: "margin-top:14px", text: "写好后，直接对你的 AI 说“处理我的批注”。" })));
 }
 
-/** 批注卡片里会变的都写进 sig：少写一样，那一样变了卡片不会跟着变。 */
-const commentCard = (c) => {
+/** 在哪一节：目录里的第几项。第一节之前是 -1；不针对某一处的是 "all"。没有排进 PDF 的，按源码里的行数找。 */
+function sectionAt(c) {
+  const at = startOf(c), a = c.anchor;
+  if (!at && !a?.file) return "all";
+  if (!at) return ui.outline.findLastIndex((o) => o.file === a.file && o.line <= (a.line_start || 0));
+  const { page } = at, own = textAt(page), n = (o) => (own ? rank(own, [o.x, o.y, o.x + 20, o.y + 10]) : (ui.twoColumn && o.x > ui.pages[0]?.size[0] * 0.48 ? 1e4 : 0) + o.y);
+  return ui.outline.findLastIndex((o) => o.page < page || (o.page === page && n(o) <= at.n + (own ? 0.5 : 4))); // 读出文字后按第几行比，之前按高度比
+}
+
+/** 照论文的章节分开列：哪一节、第几页只写一次，翻了页再写。没有目录的稿件按页分。of：在哪一节；card(x, turn)：一条的卡片。 */
+function bySection(xs, of, card) {
+  let sec = null, page = null;
+  return xs.flatMap((x) => {
+    const at = (isHunk(x) ? placeOf(x)?.page : startOf(x)?.page) ?? 0, s = !ui.outline.length && of(x) !== "all" ? `p${at}` : of(x), head = s !== sec, turn = !head && at !== page;
+    [sec, page] = [s, at];
+    return [...(head ? [sectionHead(s, at)] : []), card(x, turn)];
+  });
+}
+
+/** 批注卡片里会变的都写进 sig：少写一样，那一样变了卡片不会跟着变。turn：从这里起到了另一页。 */
+const commentCard = (c, turn = false) => {
   const active = ui.active === c.id;
-  return { make: () => renderComment(c), sig: [c.id, uid(c), startOf(c)?.page, !!ui.pages.length, ui.reviewOnly, active, active && inNote(), ui.editing === c.id, ui.responding === c.id, ui.placing === c.id, ui.replyTo?.cid === c.id && ui.replyTo.id].join() };
+  return { make: () => renderComment(c, turn), sig: [c.id, uid(c), startOf(c)?.page, turn, !!ui.pages.length, ui.reviewOnly, active, active && inNote(), ui.editing === c.id, ui.responding === c.id, ui.placing === c.id, ui.replyTo?.cid === c.id && ui.replyTo.id].join() };
 };
 
-function renderComment(c) {
+function renderComment(c, turn) {
   const a = c.anchor || {}, active = ui.active === c.id, here = active && !inNote(), closed = c.status === "resolved";
   const idle = !c.review && label(c) === STATUS.pending; // 待处理是常态，不必条条都写；有了变化的才标出来，一眼看得见
   const li = listItem([closed && "closed", c.review && "review", idle && "idle"].filter(Boolean).join(" "), c.id, () => select(c.id, { scrollDoc: true }),
     el("div", { class: "head" }, badge(c), c.review ? el("span", { class: "rv-no", text: reviewLabel(ui.reviewOnly ? { ...c.review, reviewer: "" } : c.review) }) : null, el("span", { class: "grow" }),
-      el("span", { class: "where", title: a.file ? place(a.file, a.line_start) : "", text: a.page ? `第 ${startOf(c)?.page || a.page} 页` : a.file ? place(a.file, a.line_start) : c.change ? place(c.change.file) : "整篇稿件" })));
+      turn || ui.reviewOnly ? el("span", { class: "where", title: a.file ? place(a.file, a.line_start) : "", text: a.page ? `第 ${startOf(c)?.page || a.page} 页` : a.file ? place(a.file, a.line_start) : c.change ? place(c.change.file) : "整篇稿件" }) : null));
   const quote = a.selected_text || (a.kind === "region" ? gist(a.source_text) : a.source_text) || "";
   if (c.change) li.append(diffNode(c.change));
   else if (quote) li.append(el("blockquote", {}, quote === a.selected_text && legible(quote) === quote ? quoteInto(el("span"), quote, startOf(c)?.page || a.page) : el("span", {}, ...printedLike(tidy(legible(quote))))));
@@ -2880,22 +2900,22 @@ function renderChangeList() {
   if (!hs.length) return say(el("strong", { text: "没有改动" }), "当前内容和所选版本一样。在顶部“对比”里可以换一个更早的版本。");
   const listed = listedHunks(), talk = changeComments(hs), why = changeReasons(hs);
   if (!listed.length) return say(el("strong", { text: "这里的修改都已保留" }), "取消“隐藏已保留”，或选“全部”，可以看到其他修改。");
-  let sec = null, page = null; // 照论文的章节分开：哪一节、第几页只写一次，翻了页再写
-  fill(list, listed.flatMap((h) => {
-    const s = sectionOf(h), at = placeOf(h)?.page ?? 0, head = s !== sec, turn = !head && at !== page;
-    [sec, page] = [s, at];
-    return [...(head ? [sectionHead(s, at)] : []), changeCard(h, why.get(h.id).filter((c) => !talk.get(h.id).includes(c)), talk.get(h.id), turn)];
-  }));
+  fill(list, bySection(listed, sectionOf, (h, turn) => changeCard(h, why.get(h.id).filter((c) => !talk.get(h.id).includes(c)), talk.get(h.id), turn)));
 }
 
 /** 只改了一个数，那句话又不长：句子里已经一红一绿，不用再单写一遍。只看“数字”时照写，方便一路扫下来。 */
 const saidOnce = (h) => ui.only.kind !== "number" && h.facts.length === 1 && Math.max((h.old_text || "").length, (h.new_text || "").length) < 260;
 
 const pageName = (page) => (page ? `第 ${page} 页` : "不在 PDF 中显示");
-const sectionName = (s) => (s === ":other" ? "参考文献等其他文件" : s || "第一节之前");
+const sectionName = (s) => (s === ":other" ? "参考文献等其他文件" : s || (ui.progress?.sections?.[0]?.title === "摘要" ? "标题和摘要" : "第一节之前"));
+/** s：章节的标题（修改）、目录里的第几项（批注）、"all" 或 "p3" 这样的页。点标题就到论文的这一节。 */
 function sectionHead(s, page) {
-  const no = ui.outline.find((o) => o.title === s)?.no || "", said = pageName(page);
-  return { sig: ["head", s, no, said].join("|"), make: () => el("li", { class: "sec-head" }, no ? el("span", { class: "no", text: no }) : null, el("span", { class: "name", text: sectionName(s), title: sectionName(s) }), el("span", { class: "where", text: said })) };
+  const o = typeof s === "number" ? ui.outline[s] : ui.outline.find((x) => x.title === s), bare = /^p\d+$/.test(s);
+  const name = o?.title || (s === "all" ? "整篇稿件" : bare ? pageName(page) : sectionName(s === -1 ? "" : s)), said = s === "all" || bare ? "" : pageName(page);
+  const parts = [o?.no ? el("span", { class: "no", text: o.no }) : null, el("span", { class: "name", text: name, title: name })];
+  const go = () => { if (narrow()) showSide(false); goTo(o.page, o.y || 0, 0, true); flash(o.page, o.y || 0, o.x); };
+  return { sig: ["head", s, o?.no, name, said, o?.page, o?.y].join("|"), make: () => el("li", { class: "sec-head" },
+    o ? el("button", { type: "button", class: "sec-go", "aria-label": `${name}：到论文的这一节`, onclick: go }, ...parts) : el("span", { class: "sec-go" }, ...parts), said ? el("span", { class: "where", text: said }) : null) };
 }
 
 /** 一处修改的卡片。why：按哪几条批注改的；talk：对这处修改的评论；turn：从这里起到了另一页。会变的都写进 sig。 */
