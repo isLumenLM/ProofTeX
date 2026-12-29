@@ -13,6 +13,7 @@ from prooftex.db import get_blob, put_blob
 from prooftex.errors import ProofTeXError
 
 MAX_LINES = 400
+KEEP_EDITS = 50  # 能往回撤销多少步
 
 
 def _resolve(p, rel: str) -> Path:
@@ -54,8 +55,14 @@ def _write_all(p, changes: dict[str, bytes | None], action: str) -> None:
         raise ProofTeXError("write_failed", f"写入失败，稿件未改动：{e}") from None
     rec = [{"file": r, "before": put_blob(p.conn, before[r]) if before[r] is not None else None,
             "after": put_blob(p.conn, d) if d is not None else None} for r, d in changes.items()]
-    p._set_meta("last_edit", json.dumps(rec, ensure_ascii=False))
+    p._set_meta("last_edit", json.dumps([*_edits(p), rec][-KEEP_EDITS:], ensure_ascii=False))
     p._event("author", action, payload={"files": list(changes)})
+
+
+def _edits(p) -> list[list[dict]]:
+    """在界面上改过的几次，从早到晚。以前只记最后一次。"""
+    v = json.loads(p._meta("last_edit") or "[]")
+    return [v] if v and isinstance(v[0], dict) else v
 
 
 def _put(f: Path, data: bytes | None) -> None:
@@ -74,9 +81,11 @@ def _put(f: Path, data: bytes | None) -> None:
 
 
 def undo(p) -> dict:
-    rec = json.loads(p._meta("last_edit") or "[]")
-    if not rec:
+    """撤销最近一次；可以接着撤销更早的。"""
+    past = _edits(p)
+    if not past:
         raise ProofTeXError("nothing_to_undo", "没有可撤销的操作")
+    rec = past.pop()
     for r in rec:
         f = _resolve(p, r["file"])
         now = f.read_bytes() if f.is_file() else None
@@ -85,7 +94,7 @@ def undo(p) -> dict:
             raise ProofTeXError("conflict", f"{r['file']} 之后又改过，不能自动撤销")
     for r in rec:
         _put(_resolve(p, r["file"]), get_blob(p.conn, r["before"]) if r["before"] else None)
-    p._set_meta("last_edit", "[]")
+    p._set_meta("last_edit", json.dumps(past, ensure_ascii=False))
     return {"files": [r["file"] for r in rec]}
 
 

@@ -1,7 +1,7 @@
 // node --test tests/web/
 import assert from "node:assert/strict";
 import test from "node:test";
-import { clientRectToPdf, dragRect, mergeLineRects, pdfRectToCss, splitBlocks, stackNotes } from "../../prooftex/web/geometry.js";
+import { clientRectToPdf, dragRect, joinBars, mergeLineRects, pdfRectToCss, splitBlocks, stackNotes } from "../../prooftex/web/geometry.js";
 
 test("屏幕坐标与 PDF 坐标互逆", () => {
   const page = { left: 100, top: 50 };
@@ -46,4 +46,13 @@ test("页边便签：不重叠，挤在一起时上下均摊", () => {
   assert.deepEqual(stackNotes([300, 330], [40, 40], { limit: 340 }), [252, 300]); // 放得下时不超出页面底
   assert.deepEqual(stackNotes([10, 20], [400, 40], { limit: 300 }), [0, 408]);
   assert.deepEqual(stackNotes([], []), []);
+});
+
+test("竖线：同一栏左边对齐，挨着的两行接成一根", () => {
+  const bars = [[120.4, 100, 122.9, 110], [120, 112, 122.5, 122], [300, 100, 302.5, 110], [121, 150, 123.5, 160]];
+  joinBars(bars);
+  assert.deepEqual(bars, [[120, 100, 122.5, 111], [120, 111, 122.5, 122], [300, 100, 302.5, 110], [120, 150, 122.5, 160]]);
+  const cross = [[10, 0, 12, 40], [10, 5, 12, 15], [10, 42, 12, 50]]; // 长的一根包着短的：接在长的后面
+  joinBars(cross);
+  assert.deepEqual(cross, [[10, 0, 12, 41], [10, 5, 12, 15], [10, 41, 12, 50]]);
 });

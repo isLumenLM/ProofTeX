@@ -155,16 +155,22 @@ export function ask(title, body, ok, danger = false) {
 }
 
 let toastTimer = null, toastLasts = 0;
-/** 提示条上“撤销”做什么；为空时撤销上一次源码改动。next：等“撤销”用完再说的话。 */
-export const undoing = { run: null, next: null };
-/** go：提示条上的“去看”做什么。这类消息不急，不能把还没用的“撤销”顶掉。 */
-export function toast(msg, { undo = false, bad = false, go = null } = {}) {
+/** run：提示条上“撤销”做什么。past：做过的事，Ctrl+Z 从最近的一步步往回撤，提示条收了也行。next：等“撤销”用完再说的话。 */
+export const undoing = { run: null, next: null, past: [] };
+/** 撤销最近的一步。 */
+export const undoLast = () => undoing.past.pop()?.run();
+/** undo：怎么撤销。brief：只在提示条还在时能撤，不记进做过的事；source：改的是源码。
+ *  more：刚撤销完，还有更早的就让人接着撤。go：“去看”做什么，这类消息不急，不能把还没用的“撤销”顶掉。 */
+export function toast(msg, { undo = null, brief = false, source = false, more = false, bad = false, go = null } = {}) {
   if (go && !$("toast").hidden && !$("toast-undo").hidden) { undoing.next = [msg, { go }]; return; }
   $("toast-text").replaceChildren(...[msg].flat());
+  if (undo && !brief) undoing.past = [...undoing.past, { run: undo, source, at: Date.now() }].slice(-50);
+  if (more && undoing.past.length) undo = undoLast;
   $("toast-undo").hidden = !undo;
+  $("toast-undo").textContent = more ? "再撤一步" : "撤销";
   $("toast-go").hidden = !go;
   $("toast-go").onclick = go;
-  undoing.run = typeof undo === "function" ? undo : null;
+  undoing.run = undo && !brief ? undoLast : undo;
   $("toast").className = bad ? "bad" : "";
   $("toast").hidden = false;
   const t = $("toast").getBoundingClientRect(); // 不盖住页边便签和正在写的内容

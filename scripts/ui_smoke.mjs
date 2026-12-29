@@ -889,6 +889,12 @@ async function part1() {
     const still = await here();
     check(three && still?.text === three.text && (Math.abs(still.top - three.top) < 3 || await cdp.eval(`(() => { const l = document.getElementById("change-list"); return l.scrollHeight <= l.clientHeight; })()`)), "编译后修改重新编号，选中的还是原来那处；列表滚得动时位置不变", { three, still });
     check(await cdp.eval(`![...document.querySelectorAll("#change-list .diff")].some((x) => ${JSON.stringify([one.text, two.text])}.includes(x.textContent))`), "接连撤回的几处都恢复了");
+    const bars = await cdp.eval(`(() => { const by = {}; for (const b of document.querySelectorAll('.page[data-page="1"] .chg-bar')) { const r = b.getBoundingClientRect(); (by[Math.round(r.left / 20)] ||= []).push([r.left, r.width]); } return Object.values(by).every((c) => c.every(([x, w]) => Math.abs(x - c[0][0]) < 0.1 && Math.abs(w - c[0][1]) < 0.1)); })()`);
+    check(bars, "同一栏的修改竖线左边对齐、粗细一样");
+    await cdp.eval(`document.getElementById("toast").hidden = true`); // 提示条收了以后也能撤销
+    for (let i = 0; i < 2; i++) { await cdp.key("z", "KeyZ", 2); await sleep(500); }
+    await cdp.waitFor(`document.getElementById("change-count").textContent === "${sum}" && !document.querySelector("#change-list .item.going")`, 60000, "逐步撤销");
+    check((await cdp.eval(`[...document.querySelectorAll("#change-list .diff")].map((x) => x.textContent)`)).join("|").includes(one.text), "连按 Ctrl+Z，接连撤回的几处一步步退回来");
   }
 
   noErrors();

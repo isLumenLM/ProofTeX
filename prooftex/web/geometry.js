@@ -56,6 +56,25 @@ export function splitBlocks(rects, gap = 24) {
   return blocks;
 }
 
+/** 页边的竖线 [x0, y0, x1, y1] 收拾整齐：同一栏的左边对齐（差一点点，取整到像素后就粗细不一），上下挨着的两行接成一根。直接改 bars。 */
+export function joinBars(bars, near = 4, gap = 6) {
+  const cols = [];
+  for (const b of [...bars].sort((p, q) => p[0] - q[0])) {
+    const col = cols.at(-1);
+    if (col && b[0] - col[0][0] < near) col.push(b); else cols.push([b]);
+  }
+  for (const col of cols) {
+    const x = col[0][0], w = col[0][2] - x;
+    let low = null; // 到这里为止最靠下的一根
+    for (const b of col.sort((p, q) => p[1] - q[1])) {
+      b[0] = x;
+      b[2] = x + w;
+      if (low && b[1] > low[3] && b[1] - low[3] < gap) low[3] = b[1] = (low[3] + b[1]) / 2;
+      if (!low || b[3] > low[3]) low = b;
+    }
+  }
+}
+
 /** 两点拖拽出的框选矩形（PDF 坐标），太小时返回 null。 */
 export function dragRect(a, b, minSize = 4) {
   const r = [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[0], b[0]), Math.max(a[1], b[1])];

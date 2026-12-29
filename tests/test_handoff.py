@@ -178,6 +178,14 @@ class EditTest(AgentCase):
         edit.revert(self.p, b, base, ids[2:], ids[:2])
         self.assertIn(para, self.src())
         self.assertEqual(vcs.dirty_files(self.p.root, "build"), [])
+        edit.undo(self.p)  # 一步步撤销回去
+        self.assertIn("large sets", self.src())
+        self.assertIn("comes after it", self.src())
+        edit.undo(self.p)
+        edit.undo(self.p)
+        self.assertIn(now, self.src())
+        with self.assertRaises(ProofTeXError):
+            edit.undo(self.p)
 
     def test_revert_keeps_crlf(self):
         f = self.t.root / METHOD

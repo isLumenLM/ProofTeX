@@ -4,7 +4,7 @@
 // - AI：由作者在外部运行，通过命令行领取批注、改稿并交回（见 handoff.py）；状态显示在右侧顶部。
 // 批注和论文内容一律作为数据处理：只用 textContent 写入页面，不拼接 HTML。
 import * as pdfjsLib from "/static/vendor/pdfjs/pdf.min.mjs";
-import { clientRectToPdf, dragRect, mergeLineRects, pdfRectToCss, splitBlocks, stackNotes } from "/static/geometry.js";
+import { clientRectToPdf, dragRect, joinBars, mergeLineRects, pdfRectToCss, splitBlocks, stackNotes } from "/static/geometry.js";
 import { CELL, changedIds, gist, legible, ownSentence, plainMath, plainTex, readableDiff, readablePair, scripts, share, wordDiff } from "/static/diff.js";
 import { FORMULA, findSentence, groupLines, linkLines, nearestBox, paragraphAt, raised, sentenceAt, twoColumns } from "/static/lines.js";
 import { changesFor, handledIds, sameChange, sameHunks } from "/static/link.js";
@@ -16,7 +16,7 @@ import * as find from "/static/find.js";
 import * as fulltext from "/static/fulltext.js";
 import { plainly } from "/static/texerrors.js";
 import { allMatches, restOnPage, squash, tidy, withGaps } from "/static/text.js";
-import { $, TOKEN, api, ask, calm, el, expose, fail, fill, fmtSeconds, fmtTime, hideToast, icon, px, request, seal, setPaper, showStale, slide, store, toast, uid, undoing, vanish } from "/static/util.js";
+import { $, TOKEN, api, ask, calm, el, expose, fail, fill, fmtSeconds, fmtTime, hideToast, icon, px, request, seal, setPaper, showStale, slide, store, toast, uid, undoLast, undoing, vanish } from "/static/util.js";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = "/static/vendor/pdfjs/pdf.worker.min.mjs";
 
@@ -441,6 +441,7 @@ async function restoreVersion(c) {
   try {
     const { result } = await api("/api/versions/restore", { sha: c.sha });
     ui.base = null;
+    undoing.past = undoing.past.filter((x) => !x.source); // 已存成版本，要反悔就再恢复
     toast(result.shared.length ? `已恢复。共用文件 ${result.shared.join("、")} 和那一版不同，没有改动` : "已恢复，并存为新版本");
     await build();
   } catch (e) { fail(e); }
@@ -1631,6 +1632,7 @@ function drawChanges(info) {
   info.bars = []; // 竖线的位置：开着译文时，点竖线看修改
   const calmed = info.calmed || new Set();
   info.calmed = new Set();
+  const bars = [];
   info.sheet.querySelectorAll(".settled").forEach((n) => n.remove());
   if (ui.cmp?.data?.build_id !== ui.loaded) return; // 对比结果已更新、页面还没换上：位置对不上，先不画
   for (const h of hunks()) {
@@ -1646,7 +1648,7 @@ function drawChanges(info) {
         const y0 = Math.min(...part.map((r) => r[1])), y1 = Math.max(...part.map((r) => r[3]));
         const x = barLeft(info, columnLeft(info, part));
         info.bars.push({ h, rect: [x - 5, y0 - 1, x + 7, y1 + 1] });
-        info.overlay.append(box(`chg-bar${act}${kept ? " kept" : ""}`, [x, y0 - 1, x + 2.5, y1 + 1], { "data-hid": h.id }));
+        bars.push({ rect: [x, y0 - 1, x + 2.5, y1 + 1], cls: `chg-bar${act}${kept ? " kept" : ""}`, hid: h.id });
       }
       if (kept || !showMarks()) continue;
       if (ui.view && !act) continue;
@@ -1654,6 +1656,8 @@ function drawChanges(info) {
       if (!ui.view) markWords(info, h, spansIn(info, rects));
     }
   }
+  joinBars(bars.map((b) => b.rect));
+  for (const b of bars) info.overlay.append(box(b.cls, b.rect, { "data-hid": b.hid }));
 }
 
 const norm = (s) => s.replace(/\\[a-zA-Z]+\*?/g, " ").replace(/[{}$~%&\\^_]/g, " ").replace(/\s+/g, "");
@@ -2138,15 +2142,16 @@ async function accept(hs, cs, said, more = together(hs, cs)) {
   const also = [more.hunks.length ? `${more.hunks.length} 处修改一并保留` : "", more.comments.length ? `${more.comments.length === 1 ? "对应的批注" : `${more.comments.length} 条批注`}一并确认` : ""].filter(Boolean).join("，");
   toast([said, also].filter(Boolean).join("，"), { undo: async () => {
     if (ui.projectRoot !== root) return;
-    for (const k of keys) ui.kept.delete(k);
+    const at = sameHunks(kept, hunks());
+    for (const k of [...keys, ...[...at.values()].map(keyOf)]) ui.kept.delete(k); // 旁边那处撤回过的，前后文变了，记的也变了
     saveKept();
     if (keys.length) markupSoon();
     try {
       if (ids.length) await post("/api/comments/undo", { ids });
       redraw();
-      toast("已撤销");
-      const back = hs.length === 1 && !cs.length ? sameHunks(hs, hunks()).get(hs[0])?.id : cs.length === 1 && !hs.length ? cs[0].id : null;
-      if (back) select(back, { note: ui.at === "note" || !listShown() });
+      toast("已撤销", { more: true });
+      const back = hs.length === 1 && !cs.length ? at.get(hs[0])?.id : cs.length === 1 && !hs.length ? cs[0].id : null;
+      if (back) select(back, { scrollDoc: true, note: ui.at === "note" || !listShown() });
     } catch (e) { fail(e); }
   } });
   await saved;
@@ -2222,15 +2227,18 @@ function renderFilter(hs) {
 
 /** 改动源码后重新编译；保持对比对象不变，方便接着看其余修改。 */
 let saving = Promise.resolve();
-async function changeSource(path, body, msg, { undo = path !== "/api/undo", done = null } = {}) {
+async function changeSource(path, body, msg, { undo = () => changeSource("/api/undo", {}, "已撤销").catch(fail), done = null } = {}) {
   ui.base = ui.cmp?.data?.base.sha || ui.base;
   hideChangePop();
   const root = ui.projectRoot, mine = saving = saving.catch(() => {}).then(() => api(path, typeof body === "function" ? body() : body)); // 一次一次地写，后一次接着前一次的结果改
-  await mine;
+  try { await mine; } catch (e) {
+    if (path === "/api/undo") undoing.past = undoing.past.filter((x) => !x.source); // 别处又改过，更早的几步也撤不了
+    throw e;
+  }
   if (root !== ui.projectRoot) return;
   ui.edits++;
   done?.();
-  toast(msg, { undo });
+  toast(msg, path === "/api/undo" ? { more: true } : { undo, source: true });
   if (ui.building) ui.building.again = true; // 正在编译的可能没赶上这次：编完再编一遍
   await build();
 }
@@ -2239,14 +2247,17 @@ async function changeSource(path, body, msg, { undo = path !== "/api/undo", done
 async function revert(ids) {
   const hs = hunks().filter((h) => ids.includes(h.id) && !isGoing(h)), one = hs.length === 1 && hs[0], job = { edit: Infinity, off: false }, earlier = [...ui.going];
   if (!hs.length) return; // 正在撤回，又按了一次
-  const next = one && after(one, { hunks: hs, comments: [] }), at = ui.at === "note" || !listShown();
+  const spotted = one && startOf(one), next = one && after(one, { hunks: hs, comments: [] }), at = ui.at === "note" || !listShown();
   const giveBack = () => { // 没撤成，或撤销了：颜色还给它，回到这一处
     job.off = true;
     for (const [id, of] of ui.going) if (of === job) ui.going.delete(id);
     const h = one && sameHunks([one], hunks()).get(one);
-    if (!h) return redraw();
+    if (!h) {
+      if (inSight(spotted) === false) goTo(spotted.page, spotted.rect[1], 1 / 3, true); // 编译好才回到页面上：先翻到那里
+      return redraw();
+    }
     redraw([h.id]);
-    select(h.id, { note: at });
+    select(h.id, { scrollDoc: true, note: at });
   };
   if (!one || ui.active === one.id) letGo();
   for (const h of hs) ui.going.set(h.id, job);
@@ -2329,11 +2340,8 @@ async function saveEditor(ev) {
   const src = ui.edit, text = $("editor-text").value;
   if (text === src.text) return closeEditor();
   try {
-    await api("/api/source", { file: src.file, line_start: src.line_start, line_end: src.line_end, expected: src.text, text });
-    ui.base = ui.cmp?.data?.base.sha || ui.base;
-    $("editor").hidden = true;
-    toast("已保存", { undo: true });
-    await build();
+    await changeSource("/api/source", { file: src.file, line_start: src.line_start, line_end: src.line_end, expected: src.text, text }, "已保存",
+      { done: () => { $("editor").hidden = true; } });
   } catch (e) { $("editor-error").textContent = e.message; }
 }
 
@@ -2977,8 +2985,8 @@ const keepAs = (id, change, action, body = {}) => commit((cs) => cs.map((c) => (
 const undoClose = (ids) => ({ undo: async () => {
   try {
     await post("/api/comments/undo", { ids });
-    toast("已撤销");
-    if (ids.length === 1) select(ids[0], { note: ui.at === "note" || !listShown() });
+    toast("已撤销", { more: true });
+    if (ids.length === 1) select(ids[0], { scrollDoc: true, note: ui.at === "note" || !listShown() });
   } catch (e) { fail(e); }
 } });
 
@@ -3826,7 +3834,7 @@ function cancelComposer(then = null) {
 function dismissComposer() {
   const d = ui.draft, text = $("composer-body").value;
   ui.shelf = d && text.trim() ? () => { hideToast(); reopen(d, text); } : null;
-  cancelComposer(() => ui.shelf && toast("没有保存这条批注", { undo: ui.shelf }));
+  cancelComposer(() => ui.shelf && toast("没有保存这条批注", { undo: ui.shelf, brief: true }));
 }
 
 function reopen(d, text, error = "") {
@@ -3836,6 +3844,16 @@ function reopen(d, text, error = "") {
   $("composer-body").value = text;
   $("composer-error").textContent = error;
   placeComposer();
+}
+
+/** Ctrl+Z：撤销最近做的一件事，连着按就一步步往回退。返回有没有可撤的。 */
+function stepBack() {
+  const { run, past } = undoing;
+  if (run && run !== undoLast && !$("toast").hidden) { run(); return true; } // 刚放下、没保存的批注
+  if ((ui.just?.time || 0) > (past.at(-1)?.at || 0) && takeBack()) return true;
+  if (!past.length) return false;
+  undoLast();
+  return true;
 }
 
 /** 刚存好的批注，按 Ctrl+Z 收回来接着写。AI 已经看过、回过的不收。 */
@@ -3936,6 +3954,7 @@ function resetForProject(project) {
   ui.lost = [];
   ui.just = null;
   undoing.next = null; // 上一份稿件的消息不带过来
+  undoing.past = [];
   hideToast();
   closeFind();
   putAway();
@@ -4473,8 +4492,7 @@ function onKey(ev) {
   if (mod && !ev.altKey && !ev.shiftKey && has) {
     if (ev.key === "s") { ev.preventDefault(); if ($("editor").hidden) build(); return; }
     if (ev.key === "f" && ui.loaded) { ev.preventDefault(); openFind(); return; }
-    if (ev.key === "z" && !$("toast").hidden && !$("toast-undo").hidden && !ev.target.closest("input, textarea")) { ev.preventDefault(); $("toast-undo").click(); return; }
-    if (ev.key === "z" && !ev.target.closest("input, textarea") && takeBack()) { ev.preventDefault(); return; }
+    if (ev.key === "z" && !ev.target.closest("input, textarea") && stepBack()) { ev.preventDefault(); return; }
     if (ev.key === "Enter" && ui.draft && writing() && !ev.target.closest("input, textarea")) { ev.preventDefault(); nextHere(); return; }
   }
   if (ui.loaded && (ev.key === "F3" || (mod && !ev.altKey && ev.key.toLowerCase() === "g"))) {
@@ -4626,7 +4644,7 @@ on("btn-keep-all", "click", keepAll);
 on("btn-revert-all", "click", revertAll);
 on("filter-section", "change", () => { const v = $("filter-section").value; $("filter-section").blur(); setFilter({ section: v === "*" ? null : v }); });
 on("hide-kept", "change", () => { store.set("hideKept", $("hide-kept").checked); renderLists(); });
-on("toast-undo", "click", () => (undoing.run ? undoing.run() : changeSource("/api/undo", {}, "已撤销").catch(fail)));
+on("toast-undo", "click", () => undoing.run?.());
 on("composer", "submit", saveComposer);
 on("composer-body", "focus", hideOffer);
 on("composer-cancel", "click", () => dismissComposer());
