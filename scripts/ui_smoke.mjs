@@ -586,6 +586,18 @@ async function part1() {
   await cdp.waitFor(`document.getElementById("find-count").textContent === "1 / 1" && CSS.highlights.get("find-now").size === 1`, 8000, "查找结果");
   check(await cdp.eval(`document.getElementById("page-input").value === "2" || document.querySelector('.page[data-page="2"]').getBoundingClientRect().top < innerHeight`), "全文查找跳到第 2 页的匹配处");
   await cdp.shot("06c-find");
+  {
+    const seek = async (t) => {
+      await cdp.eval(`document.getElementById("find-text").select()`);
+      await cdp.type("#find-text", t);
+      await sleep(600);
+      return cdp.eval(`({ n: document.getElementById("find-count").textContent, now: [...CSS.highlights.get("find-now")].map(String), all: [...CSS.highlights.get("find")].map(String), ruler: document.querySelectorAll("#ruler .hit").length })`);
+    };
+    const the = await seek("the"), none = await seek("zzzz");
+    check([...the.now, ...the.all].length > 3 && [...the.now, ...the.all].every((x) => x.toLowerCase() === "the") && the.ruler > 1 && none.n === "没有找到" && !none.ruler, "查找不跨过空格拼出词来，滚动条旁标出每一处", { the, none });
+    const fit = await cdp.eval(`(() => { const all = [...document.querySelectorAll(".page .textLayer span")].filter((s) => s.textContent.trim().split(" ").length > 4); return [all.length, all.filter((s) => /g_d\\d+_f\\d+/.test(s.style.fontFamily) && s.style.wordSpacing).length]; })()`);
+    check(fit[0] > 5 && fit[1] >= fit[0] * 0.8, "选字的一层用论文自己的字体排，空隙只分给空格", fit);
+  }
   await key("Escape");
   check(await cdp.eval(`document.getElementById("find-bar").hidden`), "Esc 关闭查找");
 

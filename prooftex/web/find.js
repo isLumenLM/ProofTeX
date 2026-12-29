@@ -1,6 +1,6 @@
 // 在整篇论文中查找。浏览器自带的查找只能看到已渲染的页面，所以自己建立全文索引。
 import { $ } from "/static/util.js";
-import { allMatches, squash } from "/static/text.js";
+import { places, searchable } from "/static/text.js";
 
 const find = { doc: null, index: null, hits: [], cur: -1, want: "", seq: 0 };
 
@@ -8,51 +8,57 @@ async function buildIndex(doc) {
   if (find.doc === doc) return find.index;
   const index = [];
   for (let n = 1; n <= doc.numPages; n++) {
-    const { items } = await (await doc.getPage(n)).getTextContent();
-    index.push(squash(items.map((x) => x.str || ""), true).text);
+    const page = await doc.getPage(n), { items } = await page.getTextContent(), texts = items.filter((x) => typeof x.str === "string");
+    const high = page.getViewport({ scale: 1 });
+    index.push({ ...searchable(texts.map((x) => x.str), texts.map((x) => x.hasEOL)), y: (i) => high.convertToViewportPoint(texts[i].transform[4], texts[i].transform[5])[1] - (texts[i].height || 8) });
   }
   Object.assign(find, { doc, index });
   return index;
 }
 
-export async function search(doc, value, fromPage) {
+/** view：眼前看到的一段 [从哪, 到哪]，各为 { page, y }；眼前有的先停在眼前。edits：这一页上改动的前后文字，见 places。 */
+export async function search(doc, value, [from, to], edits = () => []) {
   const seq = ++find.seq;
   const index = await buildIndex(doc);
   if (seq !== find.seq) return;
-  find.want = squash([value], true).text;
-  find.hits = index.flatMap((t, i) => allMatches(t, find.want).map((_, nth) => ({ page: i + 1, nth })));
-  find.cur = find.hits.findIndex((h) => h.page >= fromPage);
+  const after = (h, p) => h.page - p.page || h.y - p.y;
+  find.want = searchable([value]).text;
+  find.hits = index.flatMap((t, i) => places(t, value, edits(i + 1)).map((spans) => ({ page: i + 1, spans, y: t.y(t.map[spans[0][0]][0]) })));
+  find.cur = find.hits.findIndex((h) => after(h, from) >= 0 && after(h, to) <= 0);
+  if (find.cur < 0) find.cur = find.hits.findIndex((h) => after(h, from) >= 0);
   if (find.cur < 0 && find.hits.length) find.cur = 0;
 }
 
 export const current = () => find.hits[find.cur] || null;
+export const hits = () => find.hits;
 export function step(dir) {
   if (find.hits.length) find.cur = (find.cur + dir + find.hits.length) % find.hits.length;
 }
+export const pick = (hit) => { find.cur = find.hits.indexOf(hit); };
 
 /** 标出已渲染页面中的匹配；返回当前这一处的 Range（所在页未渲染时为 null）。 */
 export function paint(pages) {
   $("find-count").textContent = !find.want ? "" : find.hits.length ? `${find.cur + 1} / ${find.hits.length}` : "没有找到";
   if (!globalThis.CSS?.highlights) return null;
-  const all = [], now = current();
-  let here = null;
-  if (find.want) {
-    for (const p of pages) {
-      if (!p.textReady) continue;
-      const nodes = [...p.el.querySelectorAll(".textLayer span")].map((s) => s.firstChild).filter((n) => n?.nodeType === 3);
-      const { text, map } = squash(nodes.map((n) => n.data), true);
-      allMatches(text, find.want).forEach((k, nth) => {
-        const r = document.createRange(), a = map[k], z = map[k + find.want.length - 1];
+  const all = [], here = [], now = current();
+  for (const p of find.want ? pages : []) {
+    const own = p.textReady ? find.hits.filter((h) => h.page === p.num) : [];
+    if (!own.length) continue;
+    const nodes = [...p.el.querySelectorAll(".textLayer span")].map((s) => s.firstChild).filter((n) => n?.nodeType === 3);
+    const { map } = searchable(nodes.map((n) => n.data));
+    for (const h of own) {
+      for (const [k, end] of h.spans) {
+        const r = document.createRange(), a = map[k], z = map[end - 1];
+        if (!a || !z) continue;
         r.setStart(nodes[a[0]], a[1]);
-        r.setEnd(nodes[z[0]], z[1] + 1);
-        if (now && now.page === p.num && now.nth === nth) here = r;
-        else all.push(r);
-      });
+        r.setEnd(nodes[z[0]], z[2]);
+        (h === now ? here : all).push(r);
+      }
     }
   }
   CSS.highlights.set("find", new Highlight(...all));
-  CSS.highlights.set("find-now", new Highlight(...(here ? [here] : [])));
-  return here;
+  CSS.highlights.set("find-now", new Highlight(...here));
+  return here[0] || null;
 }
 
 export function clear() {

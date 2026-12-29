@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { mergeLineRects } from "../../prooftex/web/geometry.js";
-import { allMatches, byEnds, restOnPage, squash, tidy, withGaps } from "../../prooftex/web/text.js";
+import { allMatches, byEnds, restOnPage, squash, tidy, withGaps, places, searchable } from "../../prooftex/web/text.js";
 
 test("查找忽略空白、换行和大小写，并能对应回原文位置", () => {
   const { text, map } = squash(["The Loss ", "is\n de", "fined"]);
@@ -63,4 +63,30 @@ test("公式部件的先后变了：凭开头、结尾和用到的字认出整�
   assert.equal(text.slice(...hit), S("When t in R and jSt = 1 hold in two, the bound logx/n is tight."));
   assert.equal(byEnds(text, S("When t in R and Sjt = 1 hold in ten, the bound of the other paper is loose.")), null);
   assert.equal(byEnds(text, S("too short")), null);
+});
+
+test("全文查找：词中间不跨空格，行末断开的词、小型大写、弯引号和重音照样找得到", () => {
+  const show = (page, parts, want, edits) => places(page, want, edits).map((spans) => spans.map(([a, z]) => { const x = page.map[a], y = page.map[z - 1]; return x[0] === y[0] ? parts[x[0]].slice(x[1], y[2]) : `${parts[x[0]].slice(x[1])}|${parts[y[0]].slice(0, y[2])}`; }).join("+"));
+  const at = (parts, want, edits, ends = parts.map(() => true)) => show(searchable(parts, ends), parts, want, edits);
+  assert.deepEqual(at(["runs with errors in the optimi-", "sation of the model"], "the"), ["the", "the"]);
+  assert.deepEqual(at(["runs with errors in the optimi-", "sation of the model"], "optimisation"), ["optimi-|sation"]);
+  assert.deepEqual(at(["a single", "seed is used"], "single seed"), ["single|seed"]);
+  assert.deepEqual(at(["a single", "seed is used"], "eseed"), []);
+  assert.deepEqual(at(["I. I NTRODUCTION"], "introduction"), ["I NTRODUCTION"]);
+  assert.deepEqual(at(["the model’s “gap” by André and Andr´e"], "model's \"gap\""), ["model’s “gap”"]);
+  assert.deepEqual(at(["the model’s “gap” by André and Andr´e"], "andre"), ["André", "Andr´e"]);
+  assert.deepEqual(at(["an eﬃcient 𝑥 state-of-the-art"], "efficient x state of the art"), ["eﬃcient 𝑥 state-of-the-art"]);
+  assert.deepEqual(at(["一种简单的估计", "方法"], "估计方法"), ["估计|方法"]);
+  assert.deepEqual(at(["aa aaa"], ""), []);
+});
+
+test("修订稿里，删去的字夹在中间也找得到整句，只标要找的字", () => {
+  const parts = ["because every experiment can experiments can be repeated many timescheaply on a machine, in the model"], page = searchable(parts);
+  const edits = [{ parts: ["every experiment can", "experiments can", "many times", "cheaply"], sides: ["because every experiment can be repeated many times on a machine", "because experiments can be repeated cheaply on a machine"] }];
+  const read = (want, e = edits) => places(page, want, e).map((spans) => spans.map(([a, z]) => parts[0].slice(page.map[a][1], page.map[z - 1][2])));
+  assert.deepEqual(read("because experiments can be repeated cheaply on a"), [["because", "experiments can be repeated", "cheaply on a"]]);
+  assert.deepEqual(read("every experiment can be repeated many times on a machine"), [["every experiment can", "be repeated many times", "on a machine"]]);
+  assert.deepEqual(read("experiments can be repeated cheaply"), [["experiments can be repeated", "cheaply"]]);
+  assert.deepEqual(read("because experiments can", []), []);
+  assert.deepEqual(read("machine, in model"), []);
 });

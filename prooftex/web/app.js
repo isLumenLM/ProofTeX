@@ -13,6 +13,7 @@ import { mentions, rank, rankBelow, startOn } from "/static/place.js";
 import { isOwn, mentionsOn, spoken, targets, whereTo } from "/static/refs.js";
 import { blocks, oneLine } from "/static/say.js";
 import * as find from "/static/find.js";
+import { fitText } from "/static/fit.js";
 import * as fulltext from "/static/fulltext.js";
 import { inked } from "/static/tex.js";
 import { plainly } from "/static/texerrors.js";
@@ -907,7 +908,10 @@ async function repaint() {
 async function renderPage(info) {
   info.rendered = true;
   await paint(info);
-  await new pdfjsLib.TextLayer({ textContentSource: info.page.streamTextContent(), container: info.text, viewport: info.page.getViewport({ scale: info.base }) }).render();
+  const words = await info.page.getTextContent();
+  const layer = new pdfjsLib.TextLayer({ textContentSource: words, container: info.text, viewport: info.page.getViewport({ scale: info.base }) });
+  await layer.render();
+  fitText(layer.textDivs, words.items.filter((x) => x.str !== undefined));
   Object.assign(info, { textReady: true, memo: null });
   info.el.dataset.rendered = "1";
   linksIn(info);
@@ -1378,6 +1382,12 @@ function drawRuler() {
     out.push(el("i", { class: `${cls}${now ? " now" : ""}`, style: `top:${(at * 100).toFixed(2)}%`, title, onclick: () => select(id, { scrollDoc: true, scrollList: true, note: sideHidden() }) }));
   };
   if (ui.pages.length && high > v.clientHeight + 40) {
+    for (const h of find.hits()) {
+      const p = ui.pages[h.page - 1], at = p ? (p.row.offsetTop + h.y * p.scale) / high : 0, slot = `hit${Math.round((at * v.clientHeight) / 3)}`, now = h === find.current();
+      if (!p || (seen.has(slot) && !now)) continue;
+      seen.add(slot);
+      out.push(el("i", { class: `hit${now ? " now" : ""}`, style: `top:${(at * 100).toFixed(2)}%`, onclick: () => { find.pick(h); showHit(true); } }));
+    }
     for (const [x, cls, title] of [...(showNotes() ? openComments().map((c) => [c, "note", oneLine(c.body).slice(0, 60)]) : []), ...(showMarks() ? pendingHunks().map((h) => [h, "chg", "修改"]) : [])]) {
       const at = startOf(x);
       if (at) put(x.id, cls, at.page, at.rect[1], title);
@@ -2381,8 +2391,14 @@ async function fixError() {
   markInEditor(from + (near ? Math.max(0, line.lastIndexOf("\\", end - 1), line.lastIndexOf(" ", end - 1) + 1) : 0), from + end);
 }
 
+/** 收起一个框，焦点立刻交还页面：浏览器要到下一帧才放手，紧接着按的 Ctrl+Z 会落空。 */
+function shut(box) {
+  box.hidden = true;
+  if (box.contains(document.activeElement)) document.activeElement.blur();
+}
+
 function closeEditor() {
-  $("editor").hidden = true;
+  shut($("editor"));
   catchUp();
 }
 
@@ -3872,7 +3888,7 @@ function closeComposer() {
   const page = ui.draft?.page;
   clearTranslation();
   ui.draft = null;
-  $("composer").hidden = true;
+  shut($("composer"));
   dropSlip($("composer"));
   $("composer-body").value = "";
   hideOffer();
@@ -4494,6 +4510,7 @@ function openFind() {
     closeComposer();
     window.getSelection()?.removeAllRanges();
   }
+  if ($("find-bar").hidden) ui.sought = null;
   $("find-bar").hidden = false;
   $("find-text").focus();
   $("find-text").select();
@@ -4502,23 +4519,50 @@ function openFind() {
 
 function closeFind() {
   if ($("find-bar").hidden) return;
-  $("find-bar").hidden = true;
+  shut($("find-bar"));
   find.clear();
+  drawRuler();
 }
 
+/** 眼前看到的是哪一段。边打字边找时，页面自己翻走了，仍从开始找的地方算起；人自己滚过了才重新算。 */
+function lookingAt() {
+  const v = $("viewer"), { top, bottom } = v.getBoundingClientRect();
+  if (ui.sought?.doc === ui.doc && Math.abs(ui.sought.top - v.scrollTop) < 2) return ui.sought.view;
+  const at = (y, p) => ({ page: p?.num || 1, y: p ? (y - p.el.getBoundingClientRect().top) / p.scale : 0 });
+  const view = [at(top + 40, ui.pages.find((p) => p.el.getBoundingClientRect().bottom > top + 40)), at(bottom - 30, ui.pages.findLast((p) => p.el.getBoundingClientRect().top < bottom - 30))];
+  ui.sought = { doc: ui.doc, top: v.scrollTop, view };
+  return view;
+}
+
+/** 这一页上的改动：查找时，红字夹在中间也认得出整句。 */
+const editsOn = (page) => (ui.view ? hunks().filter((h) => posOf(h).some((p) => p.page === page)) : []).map((h) => {
+  if (!sidesOf.has(h)) {
+    const sides = [h.old_text || "", h.new_text || ""].map((s) => plainTex(s));
+    sidesOf.set(h, { sides, parts: [wordDiff, readableDiff].flatMap((f) => f(...sides)).filter((p) => p.op !== "eq").map((p) => p.text) });
+  }
+  return sidesOf.get(h);
+});
+const sidesOf = new WeakMap();
+
 async function runSearch(scroll = true) {
-  await find.search(ui.doc, $("find-text").value, currentPage()?.num || 1);
+  await find.search(ui.doc, $("find-text").value, lookingAt(), editsOn);
   showHit(scroll);
 }
 
 function showHit(scroll) {
   const here = find.paint(ui.pages), hit = find.current();
+  drawRuler();
   if (!hit || !scroll) return;
-  if (!here) return goTo(hit.page); // 该页渲染后会再次调用，滚动到准确位置
+  if (!here) { // 该页渲染后会再次调用，滚动到准确位置
+    goTo(hit.page, hit.y, 1 / 3);
+    if (ui.sought) ui.sought.top = $("viewer").scrollTop;
+    return;
+  }
   const v = $("viewer"), r = here.getBoundingClientRect(), vb = v.getBoundingClientRect(), to = v.scrollTop + r.top - vb.top - vb.height / 3;
   if (r.top > vb.top + 60 && r.bottom < vb.bottom - 40) return;
   depart(to);
   v.scrollTop = to;
+  if (ui.sought) ui.sought.top = v.scrollTop;
 }
 
 function stepFind(dir) {

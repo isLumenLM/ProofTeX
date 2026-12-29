@@ -15,6 +15,7 @@
   --hi: #f2bd14; --hi-edge: #a57a00; --hi-soft: rgba(242, 189, 20, .17);
   --ins: #1a6646; --ins-soft: rgba(26, 102, 70, .12); --del: #ad3025; --del-soft: rgba(173, 48, 37, .1);
   --seal: #b8352a; --on-seal: #ffffff;
+  --find: #2b76bd;
   --cast: 0 0 0 .5px rgba(14, 44, 39, .2), 0 1px 2px rgba(14, 44, 39, .2), 0 12px 28px -6px rgba(14, 44, 39, .3);
   --cast-s: 0 0 0 .5px rgba(14, 44, 39, .22), 0 1px 3px rgba(14, 44, 39, .2);
   --thumb: rgba(18, 52, 46, .32);
@@ -34,6 +35,7 @@
   --hi: #e3b01f; --hi-edge: #dba61c; --hi-soft: rgba(227, 176, 31, .16);
   --ins: #86cfa9; --ins-soft: rgba(134, 207, 169, .15); --del: #f0988d; --del-soft: rgba(240, 152, 141, .14);
   --seal: #c5432f;
+  --find: #62a9ee;
   --cast: 0 0 0 1px rgba(205, 232, 225, .1), 0 14px 34px rgba(0, 0, 0, .55);
   --cast-s: 0 0 0 1px rgba(205, 232, 225, .1), 0 1px 3px rgba(0, 0, 0, .4);
   --thumb: rgba(205, 232, 225, .26);
@@ -347,6 +349,7 @@ svg.leaders { position: absolute; left: 0; top: 0; width: 100%; height: 100%; po
 #ruler i { position: absolute; right: 0; width: 6px; height: 3px; margin-top: -1.5px; background: var(--hi); cursor: pointer; pointer-events: auto; transition: transform .12s var(--ease); }
 #ruler i::before { content: ""; position: absolute; inset: -4px -1px; }
 #ruler i.chg { right: 7px; background: var(--ins); }
+#ruler i.hit { width: 13px; height: 2px; margin-top: -1px; background: var(--find); }
 #ruler i:hover, #ruler i.now { transform: scaleY(2.4); }
 /* 论文自带的链接：指到时划出来；那里的内容裁成一小片白纸给人看，就在眼前时直接标亮 */
 .link-hot { position: absolute; border-bottom: 1.5px solid #17536f; background: rgba(23, 83, 111, .13); border-radius: 1px 1px 0 0; }

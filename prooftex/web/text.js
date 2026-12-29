@@ -95,6 +95,84 @@ export function byEnds(text, want) {
   return !found.length || found[0][2] > want.length * 0.12 || found[1]?.[2] === found[0][2] ? null : found[0].slice(0, 2);
 }
 
+const LATIN = /[a-z0-9]/, UPPER = /\p{Lu}/u;
+/**
+ * 全文查找用的文字：不计空白、连字符、重音和直弯引号的分别，合字和数学字体当普通字母。parts 各段文字，ends[p] 为真时这一段后面换行。
+ * map[k] 为第 k 个字的来源 [段, 起, 止]；apart[k] 为真时，它和前一个字分属两个词。
+ */
+export function searchable(parts, ends = []) {
+  let text = "", gap = "", last = "";
+  const map = [], apart = [];
+  parts.forEach((s, p) => {
+    let i = 0;
+    for (const c of s) {
+      const from = i;
+      i += c.length;
+      if (/\s/.test(c)) { gap ||= " "; continue; }
+      if (/[\u00ad\u2010-\u2015\u2212-]/.test(c)) { gap = "-"; continue; }
+      const plain = c.normalize("NFKD").toLowerCase().replace(/[\p{M}\s¯ˉˆ¨˙ˇ˘˝´`˜˚~¸]/gu, "").replace(/[‘’‚′]/g, "'").replace(/[“”„″]/g, '"');
+      for (const x of plain) {
+        apart[map.length] = gap === " " && LATIN.test(x) && LATIN.test(text.at(-1) || "") && !(UPPER.test(c) && UPPER.test(last)); // 小型大写的首字母后面常多出一个空格
+        text += x;
+        for (let n = 0; n < x.length; n++) map.push([p, from, i]);
+        gap = "";
+      }
+      if (plain) last = c;
+    }
+    if (ends[p]) gap ||= " ";
+  });
+  return { text, map, apart };
+}
+
+/**
+ * value 在一页文字里的每一处，每处为几段 [起, 止]。page 见 searchable。
+ * 词中间不跨空格：找 the，不会标出 with errors 里的 th e。修订稿里删去的字和新加的字挨着排，整句找不到时跳过夹在中间的那些；
+ * edits 为这一页上的改动 [{ parts: 删去或新加的各段, sides: [改前, 改后] }]。
+ */
+export function places(page, value, edits = []) {
+  const { text, apart } = page, { text: want, map } = searchable([value]);
+  if (!want) return [];
+  const joint = map.map((m, i) => i > 0 && m[1] > map[i - 1][2]); // 要找的字里，这个字前面本来就有空格或连字符
+  const fits = (i, k, n) => { for (let d = 0; d < n; d++) if (apart[k + d] && i + d && !joint[i + d]) return false; return true; };
+  const out = [];
+  for (let k = text.indexOf(want); k >= 0; k = text.indexOf(want, k + 1)) {
+    if (k >= (out.at(-1)?.[0][1] ?? 0) && fits(0, k, want.length)) out.push([[k, k + want.length]]);
+  }
+  if (want.length < 8 || !edits.length) return out;
+  const pure = edits.map((e) => ({ parts: new Set(e.parts.map((x) => searchable([x]).text)), sides: e.sides.map((x) => searchable([x])) }));
+  const edge = (t, k) => t.apart[k] || !LATIN.test(t.text[k] || "") || !LATIN.test(t.text[k - 1] || "");
+  const within = (t, s) => allMatches(t.text, s).some((k) => edge(t, k) && edge(t, k + s.length));
+  const known = new Map();
+  const passed = (s) => { // 夹着的正好是删去或新加的字：改前改后只有一边有
+    if (!known.has(s)) known.set(s, pure.some((e) => e.parts.has(s) || (s.length > 3 && within(e.sides[0], s) !== within(e.sides[1], s))));
+    return known.get(s);
+  };
+  const walk = (i, k, gaps) => {
+    let n = 0;
+    while (i + n < want.length && text[k + n] === want[i + n]) n++;
+    if (i + n === want.length) return fits(i, k, n) ? [[k, k + n]] : null;
+    if (gaps > 5) return null;
+    const cuts = Array.from({ length: n }, (_, d) => n - d); // 在哪个字之后断开：先试两个词之间
+    for (const m of [...cuts.filter((d) => joint[i + d]), ...cuts.filter((d) => !joint[i + d])]) {
+      for (let e = k + m + 1; e < Math.min(text.length, k + m + 600); e++) {
+        if (text[e] !== want[i + m] || !passed(text.slice(k + m, e))) continue;
+        const rest = fits(i, k, m) && walk(i + m, e, gaps + 1);
+        if (rest) return [[k, k + m], ...rest];
+      }
+    }
+    return null;
+  };
+  const split = [], wide = (s) => s.at(-1)[1] - s[0][0];
+  for (const k of allMatches(text, want[0])) {
+    const spans = edge(page, k) && walk(0, k, 0);
+    if (!(spans?.length > 1)) continue;
+    if (split.length && split.at(-1).at(-1)[1] > k) { if (wide(spans) < wide(split.at(-1))) split[split.length - 1] = spans; } // 开头的词改前改后都有：取挨得近的那个
+    else split.push(spans);
+  }
+  out.push(...split);
+  return out.sort((a, b) => a[0][0] - b[0][0]);
+}
+
 const MARKS = { "¯": "\u0304", "ˉ": "\u0304", "ˆ": "\u0302", "˜": "\u0303", "˙": "\u0307", "¨": "\u0308", "´": "\u0301", "`": "\u0300", "ˇ": "\u030c", "˘": "\u0306", "˚": "\u030a", "˝": "\u030b", "\u20d7": "\u20d7" };
 const LOOSE = /([¯ˉˆ¨˙ˇ˘˝\u20d7]|(?<!\/)˜) ?(\p{L})|(´)([aceilnoruyzıACEILNORSUYZ]|s(?=\p{L}))|(?<=\p{L})(`)([aeiouıAEIOU])|(˚)([AaUu])/gu;
 /** 公式和老字体里的重音是另画上去的，从 PDF 取出来时跑到了字母前面（¯c、Andr´e）：放回字母头上。只用来显示，不用来查找。 */
