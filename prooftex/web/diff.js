@@ -69,6 +69,87 @@ const CITE = /\\[A-Za-z]*(?:ref|cite)[A-Za-z]*\*?(?:\[[^\]]*\])*\{([^{}]*)\}/g;
 /** 两段源码里引用的写法是不是一样：\ref 改成 \cref 也要看得出来。 */
 export const sameRefs = (a, b) => { const all = (s) => (s.match(CITE) || []).map((x) => x.slice(0, x.lastIndexOf("{"))).join(); return all(a) === all(b); };
 
+// ---------- 给人读的样子：标题、图注、脚注、列表和公式里的命令换成排出来大概的样子 ----------
+const HEAD = /\\(?:part|chapter|(?:sub){0,2}section|(?:sub)?paragraph|caption|title)\*?(?:\[[^\]]*\])?(?=\s*\{)/;
+const LABEL = /\\label\{[^{}]*\}/g;
+const KEEP = /\\(?:url|path|includegraphics|input|include|bibliography|bibliographystyle|usepackage|begin|end|href)\*?(?:\[[^\]]*\])*\{[^{}]*\}/g; // 里面的下划线等是名字的一部分
+const pairs = (s) => Object.fromEntries(s.trim().split(/\s+/).map((x) => [x.slice(0, x.indexOf(":")), x.slice(x.indexOf(":") + 1)]));
+const SIGNS = pairs(`alpha:α beta:β gamma:γ delta:δ epsilon:ε varepsilon:ε zeta:ζ eta:η theta:θ vartheta:ϑ iota:ι kappa:κ lambda:λ mu:μ nu:ν xi:ξ pi:π rho:ρ sigma:σ tau:τ upsilon:υ phi:φ varphi:φ chi:χ psi:ψ omega:ω
+  Gamma:Γ Delta:Δ Theta:Θ Lambda:Λ Xi:Ξ Pi:Π Sigma:Σ Phi:Φ Psi:Ψ Omega:Ω times:× cdot:· pm:± mp:∓ div:÷ leq:≤ le:≤ geq:≥ ge:≥ neq:≠ ne:≠ approx:≈ sim:∼ equiv:≡ propto:∝ ll:≪ gg:≫ in:∈ notin:∉ subset:⊂ subseteq:⊆ cup:∪ cap:∩
+  sum:∑ prod:∏ int:∫ infty:∞ partial:∂ nabla:∇ forall:∀ exists:∃ to:→ rightarrow:→ leftarrow:← Rightarrow:⇒ mapsto:↦ ldots:… dots:… cdots:⋯ mid:| ell:ℓ top:⊤ langle:⟨ rangle:⟩ odot:⊙ otimes:⊗ oplus:⊕ circ:∘ star:⋆ lVert:‖ rVert:‖ lvert:| rvert:|
+  log:log ln:ln exp:exp sin:sin cos:cos tan:tan max:max min:min arg:arg sup:sup inf:inf lim:lim det:det argmax:argmax argmin:argmin quad:\u2003 qquad:\u2003`);
+const SIGN = new RegExp(`\\\\(${Object.keys(SIGNS).join("|")})(?![A-Za-z])`, "g");
+const UP = pairs("0:⁰ 1:¹ 2:² 3:³ 4:⁴ 5:⁵ 6:⁶ 7:⁷ 8:⁸ 9:⁹ +:⁺ -:⁻ =:⁼ (:⁽ ):⁾ n:ⁿ i:ⁱ ⊤:ᵀ T:ᵀ N:ᴺ M:ᴹ K:ᴷ d:ᵈ k:ᵏ m:ᵐ t:ᵗ x:ˣ p:ᵖ"), DOWN = pairs("0:₀ 1:₁ 2:₂ 3:₃ 4:₄ 5:₅ 6:₆ 7:₇ 8:₈ 9:₉ +:₊ -:₋ =:₌ (:₍ ):₎ i:ᵢ j:ⱼ n:ₙ k:ₖ m:ₘ t:ₜ x:ₓ");
+const BOARD = pairs("R:ℝ N:ℕ Z:ℤ Q:ℚ C:ℂ P:ℙ E:𝔼"), MARK = pairs("hat:\u0302 widehat:\u0302 bar:\u0304 overline:\u0304 tilde:\u0303 widetilde:\u0303 vec:\u20d7 dot:\u0307");
+
+/** 命令的一个参数：花括号里的，或紧跟着的一个字。没写完的（片段在这里截断）取到末尾。返回 [内容, 之后的位置]。 */
+function argument(s, from) {
+  while (s[from] === " ") from++;
+  if (s[from] !== "{") { const one = /^(?:\\[A-Za-z]+|[^]?)/.exec(s.slice(from))[0]; return [one, from + one.length]; }
+  for (let i = from, depth = 0; i < s.length; i++) {
+    if (s[i] === "\\") i++;
+    else if (s[i] === "{") depth++;
+    else if (s[i] === "}" && !--depth) return [s.slice(from + 1, i), i + 1];
+  }
+  return [s.slice(from + 1), s.length];
+}
+
+/** 把带参数的命令换掉。写法里不能再出现同一个命令。 */
+function swap(s, rx, n, write) {
+  for (let m; (m = rx.exec(s));) {
+    const args = [];
+    let end = m.index + m[0].length;
+    for (let k = 0; k < n; k++) { const [body, next] = argument(s, end); args.push(body); end = next; }
+    s = s.slice(0, m.index) + write(m, ...args) + s.slice(end);
+  }
+  return s;
+}
+
+const script = (map, mark) => (_, a, b) => { const x = (a ?? b).trim(), all = [...x]; return all.every((c) => map[c]) ? all.map((c) => map[c]).join("") : all.length > 1 ? `${mark}(${x})` : mark + x; };
+const around = (x) => (/^[\w.∑∏√θλ-ωΑ-Ω]*$/.test(x.trim()) ? x.trim() : `(${x.trim()})`);
+
+/** 公式里的命令换成符号，上下标尽量写成小字。 */
+export function plainMath(s) {
+  let t = s.replace(/\\(?:left|right|[bB]igg?[lr]?|displaystyle|limits|nolimits)(?![A-Za-z])\s?/g, "").replace(SIGN, (_, x) => SIGNS[x]).replace(/\\\|/g, "‖").replace(/\\[!;:]/g, "").replace(/\{,\}/g, ",");
+  t = swap(t, /\\mathbb(?![A-Za-z])/, 1, (_, x) => BOARD[x.trim()] || x);
+  t = swap(t, /\\(?:math(?:cal|bf|rm|it|sf|tt|scr|frak)|boldsymbol|bm|operatorname\*?|mbox)(?![A-Za-z])/, 1, (_, x) => x);
+  t = swap(t, /\\(hat|widehat|bar|overline|tilde|widetilde|vec|dot)(?![A-Za-z])/, 1, (m, x) => ([...x].length === 1 ? (x + MARK[m[1]]).normalize("NFC") : x));
+  t = swap(t, /\\[dt]?frac(?![A-Za-z])/, 2, (_, a, b) => `${around(a)}/${around(b)}`);
+  t = swap(t, /\\sqrt(?:\[[^\]]*\])?(?![A-Za-z])/, 1, (_, x) => `√${around(x)}`);
+  return t.replace(/\^(?:\{([^{}]*)\}|([^\s{}\\]))/g, script(UP, "^")).replace(/(?<!\\)_(?:\{([^{}]*)\}|([^\s{}\\]))/g, script(DOWN, "_")).replace(/(?<!\\)\$|\\[()[\]]/g, "");
+}
+
+function forReading(s, refs, labels, heads) {
+  const kept = [], stash = (x) => `\ue000${kept.push(x) - 1}\ue001`;
+  let t = refs ? s.replace(CITE, (_, x) => stash(`[${x.replace(/\s*,\s*/g, ", ")}]`)) : s.replace(CITE, stash);
+  t = t.replace(LABEL, labels ? "" : stash).replace(KEEP, stash);
+  if (heads) t = swap(t, HEAD, 1, (_, x) => x);
+  t = swap(t, /\\footnote(?:\[[^\]]*\])?(?=\s*\{)/, 1, (_, x) => `（脚注：${x}）`);
+  t = plainMath(t.replace(/\\item(?![A-Za-z])[ \t]*/g, "• "));
+  return plainTex(t, false).replace(/\ue000(\d+)\ue001/g, (_, i) => kept[i]);
+}
+
+/** 没有配对的右括号在哪里；没有时为 -1。 */
+function loose(s) {
+  for (let i = 0, depth = 0; i < s.length; i++) {
+    if (s[i] === "\\") i++;
+    else if (s[i] === "{") depth++;
+    else if (s[i] === "}" && --depth < 0) return i;
+  }
+  return -1;
+}
+
+/** 一处改动的前后两段源码，换成给人读的样子。换完看不出差别时照原样：不能把改动藏起来。cut：开头是从长段落里截出来的。 */
+export function readablePair(old, now, { file = "", cut = false } = {}) {
+  const raw = [old, now], same = (rx) => { const all = (s) => (s.match(new RegExp(rx.source, "g")) || []).join(); return all(old) === all(now); };
+  if (/\.(?:bib|bst|sty|cls)$/i.test(file)) { const nice = raw.map((s) => plainTex(s, sameRefs(...raw))); return nice[0] === nice[1] ? raw : nice; }
+  let from = 0;
+  while (from < Math.min(old.length, now.length) && old[from] === now[from]) from++;
+  const at = cut && old && now ? loose(old) : -1, parts = at >= 0 && at < from ? raw.map((s) => s.slice(at + 1).replace(/^[\s,.;:)\]]+/, "")) : raw; // 从命令中间截断的：从括号后面开始
+  const heads = !old.trim() || !now.trim() || same(HEAD), nice = parts.map((s) => forReading(s, sameRefs(...raw) || !old.trim() || !now.trim(), same(LABEL) || !old.trim() || !now.trim(), heads));
+  return nice[0] === nice[1] ? raw : nice;
+}
+
 /** 新取来的一份列表里，内容没变的仍用原来的对象；一处都没变，连列表也用原来的。这样看是不是同一个对象，就知道变没变。 */
 export function share(old, now) {
   const had = new Map((old || []).map((x) => [x.id, x]));

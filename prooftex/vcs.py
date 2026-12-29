@@ -434,16 +434,45 @@ def _balanced(old: str, new: str, parts) -> bool:
 
 
 def _by_line(old: str, new: str) -> list[tuple[int, int, int, int]]:
-    """连着改了很多行、整段比太慢时：行数没变，就一行对一行地拆。对不上时返回空的。"""
+    """连着改了很多行、整段比太慢时：先给每一行找到改之前的那一行，再在两行之间拆。多出来的、少了的行各算一处。对不上时返回空的。"""
     a, b = old.splitlines(keepends=True), new.splitlines(keepends=True)
-    if len(a) != len(b) or len(a) < 2:
+    pairs = _pair_lines(a, b)
+    if not pairs:
         return []
-    out, x, y = [], 0, 0
-    for p, q in zip(a, b):
-        if p != q:
-            out += [(x + x0, x + x1, y + y0, y + y1) for x0, x1, y0, y1 in (_split(p, q) if p.strip() and q.strip() else [(0, len(p), 0, len(q))])]
-        x, y = x + len(p), y + len(q)
+    pa, pb, out, i, j = _line_offsets(a), _line_offsets(b), [], 0, 0
+    for p, q in [*pairs, (len(a), len(b))]:
+        if p > i or q > j:
+            out.append((pa[i], pa[p], pb[j], pb[q]))
+        if p < len(a) and a[p] != b[q]:
+            out += [(pa[p] + x0, pa[p] + x1, pb[q] + y0, pb[q] + y1) for x0, x1, y0, y1 in _split(a[p], b[q])]
+        i, j = p + 1, q + 1
     return out if _balanced(old, new, out) else []
+
+
+def _pair_lines(a: list[str], b: list[str]) -> list[tuple[int, int]]:
+    """哪一行对哪一行：前后次序不变，用词相近的总和最大。太长时只在行数没变时一行对一行。"""
+    if len(a) * len(b) > 90_000:
+        return [(k, k) for k in range(len(a))] if len(a) == len(b) else []
+    wa, wb = ([{t.lower() for t in _TOKEN.findall(x) if t[0].isalnum() or t[0] == "\\"} for x in rows] for rows in (a, b))
+
+    def like(x: set, y: set) -> float:
+        s = 2 * len(x & y) / (len(x) + len(y)) if x and y else 0
+        return s if s >= 0.4 else 0
+    score = [[like(x, y) for y in wb] for x in wa]
+    best = [[0.0] * (len(b) + 1) for _ in range(len(a) + 1)]
+    for i in range(len(a) - 1, -1, -1):
+        for j in range(len(b) - 1, -1, -1):
+            best[i][j] = max(best[i + 1][j], best[i][j + 1], best[i + 1][j + 1] + score[i][j])
+    out, i, j = [], 0, 0
+    while i < len(a) and j < len(b):
+        if score[i][j] and best[i][j] == best[i + 1][j + 1] + score[i][j]:
+            out.append((i, j))
+            i, j = i + 1, j + 1
+        elif best[i][j] == best[i + 1][j]:
+            i += 1
+        else:
+            j += 1
+    return out
 
 
 def _before(t: str) -> tuple[int, bool]:

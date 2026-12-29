@@ -790,6 +790,8 @@ async function part1() {
 
   step("修改分级：只看一类，批量保留，撤销");
   const facts = await cdp.eval(`[...document.querySelectorAll("#change-list .facts")].map((x) => x.textContent)`);
+  const codes = await cdp.eval(`[...document.querySelectorAll("#change-list .diff")].map((x) => x.textContent).filter((x) => /\\\\(?:item|section|caption|label|footnote|frac)|\\$/.test(x))`);
+  check(codes.length === 0, "修改列表里读到的是论文内容，不露出排版命令", codes);
   check(facts.some((x) => x.includes("改为")), "改了数字的地方，先写明从多少改成多少", facts);
   const total = Number(await text("#change-count"));
   await cdp.click('#filter-kinds [data-kind="number"]');

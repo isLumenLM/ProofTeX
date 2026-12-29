@@ -48,6 +48,11 @@ def _math(text: str) -> list[str]:
     return out
 
 
+def _inline(text: str) -> list[str]:
+    """正文里的短公式，照原样；独占一行的不算。"""
+    return [m[0].strip("$").removeprefix("\\(").removesuffix("\\)").strip() for m in _MATH.finditer(text) if not m[0].startswith(("$$", "\\[", "\\begin"))]
+
+
 def _words(text: str) -> list[str]:
     ws = re.findall(r"\\[A-Za-z]+|[^\W_]+", _STYLE.sub(" ", _LENGTH.sub(" ", text)).lower())
     return ["".join(ws)] if _CJK.search(text) else ws
@@ -72,6 +77,14 @@ def _changed(a: list[str], b: list[str]) -> list[dict]:
     return out
 
 
+def _math_facts(old: str, new: str, others: list[dict]) -> list[dict]:
+    """公式本身改了：写明整个公式从什么改成什么，不写“新增 2”这样拆散的数字。长公式只看正文里的对比。"""
+    bare = [_MATH.sub(" ", t) for t in (old, new)]
+    numbers = [{"kind": "number", **x} for x in _changed(_numbers(bare[0]), _numbers(bare[1]))]
+    got = [x for x in _changed(_inline(old), _inline(new)) if x["old"] and x["new"] and max(map(len, x.values())) <= 40]
+    return numbers + [{"kind": "math", **x} for x in got] + others
+
+
 def classify(old: str, new: str, inside: str | None = None) -> dict:
     """old、new：改动所在的那一段，改之前和改之后。inside：在图或表里。返回 {kinds, facts}。"""
     old, new = _COMMENT.sub("", old), _COMMENT.sub("", new)
@@ -86,6 +99,7 @@ def classify(old: str, new: str, inside: str | None = None) -> dict:
                 kinds.append(kind)
     if _math(old) != _math(new):
         kinds.append("math")
+        facts = _math_facts(old, new, [f for f in facts if f["kind"] != "number"])
     if inside:
         kinds.append("float")
     if not kinds:

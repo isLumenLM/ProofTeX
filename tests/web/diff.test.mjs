@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { changedIds, plainTex, readableDiff, sameRefs, share, tokenize, wordDiff } from "../../prooftex/web/diff.js";
+import { changedIds, plainMath, plainTex, readableDiff, readablePair, sameRefs, share, tokenize, wordDiff } from "../../prooftex/web/diff.js";
 
 test("中英文混合切分", () => {
   assert.deepEqual(tokenize("all three 个数据集~\\ref{x}"),
@@ -40,6 +40,33 @@ test("源码记号换成排出来的样子；引用命令换了要看得出来",
   assert.equal(plainTex("a & 1 \\\\[2pt]\nb & 2 \\\\ c & 3 \\\\"), "a ␟ 1 \nb ␟ 2 \nc ␟ 3 ");
   assert.equal(plainTex("L &= x + y \\\\ &\\leq z"), "L = x + y \n\\leq z");
   assert.ok(sameRefs("see \\ref{a}", "see \\ref{b}") && !sameRefs("see \\ref{a}", "see \\cref{a}"));
+});
+
+test("给人读的样子：标题、图注、脚注、列表和公式", () => {
+  assert.equal(plainMath("$3 \\times 10^{-4}$"), "3 × 10⁻⁴");
+  assert.equal(plainMath("L(\\theta) = \\frac{1}{N}\\sum_{i=1}^{N} \\ell(f_\\theta(x_i), y_i) + \\frac{\\lambda}{2} \\|\\theta\\|_2^2"), "L(θ) = 1/N∑ᵢ₌₁ᴺ ℓ(f_θ(xᵢ), yᵢ) + λ/2 ‖θ‖₂²");
+  assert.equal(plainMath("x \\in \\mathbb{R}^d, \\hat{y} = \\sqrt{a+b}"), "x ∈ ℝᵈ, ŷ = √(a+b)");
+  assert.deepEqual(readablePair("\\section{Method}\\label{sec:m}", "\\section{Method and training}\\label{sec:m}"), ["Method", "Method and training"]);
+  assert.deepEqual(readablePair("separation.", "separation.\\footnote{Between \\emph{means}.}"), ["separation.", "separation.（脚注：Between means.）"]);
+  assert.deepEqual(readablePair("", "\\item We provide code.\n"), ["", "• We provide code.\n"]);
+  assert.deepEqual(readablePair("\\caption{Accuracy on data.}\\label{t}", "\\caption{Mean accuracy (\\%) on data.}\\label{t}"), ["Accuracy on data.", "Mean accuracy (%) on data."]);
+});
+
+test("给人读的样子不隐瞒改动：只改了记号、标签、标题级别时照原样；名字里的下划线不动", () => {
+  for (const [a, b] of [["\\label{a}", "\\label{b}"], ["$x$", "x"], ["\\emph{x}", "x"], ["\\left( x \\right)", "( x )"], ["\\section{A}", "\\subsection{A}"]]) {
+    const [x, y] = readablePair(a, b);
+    assert.notEqual(x, y, a);
+  }
+  assert.deepEqual(readablePair("see \\cite{a_1} now", "see \\cite{a_1,b_2} then"), ["see [a_1] now", "see [a_1, b_2] then"]);
+  assert.deepEqual(readablePair("\\includegraphics{fig_1}", "\\includegraphics{fig_2}"), ["\\includegraphics{fig_1}", "\\includegraphics{fig_2}"]);
+  assert.deepEqual(readablePair("title = {A $x_1$}", "title = {B $x_1$}", { file: "r.bib" }), ["title = {A $x_1$}", "title = {B $x_1$}"]);
+});
+
+test("从长段落里截出来的片段：开头不留半个括号，改动本身不会被截掉", () => {
+  assert.deepEqual(readablePair("}, but it is clear. Most of", "}, but it is clear. Because most of", { cut: true }), ["but it is clear. Most of", "but it is clear. Because most of"]);
+  const [a, b] = readablePair("one two} three", "one four} three", { cut: true });
+  assert.ok(a.includes("two") && b.includes("four"));
+  assert.deepEqual(readablePair("rate of 5 epochs $", "rate of 8 epochs $"), ["rate of 5 epochs ", "rate of 8 epochs "]);
 });
 
 test("新旧两份列表：没变的沿用原来的对象，变了的找得出来", () => {

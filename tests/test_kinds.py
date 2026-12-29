@@ -41,6 +41,13 @@ class ClassifyTest(unittest.TestCase):
         self.assertEqual(of("x 1,234 y", "x 1{,}234 y")["facts"], [])
         self.assertEqual(of("across all three datasets", "across both datasets")["facts"], [{"kind": "number", "old": "three", "new": "both"}])
 
+    def test_math_facts(self):
+        """公式改了写整个公式，不写拆散的数字；只改了公式里的数值时仍写数值。"""
+        self.assertEqual(of("for 50 epochs at $10^{-3}$ each", "for 80 epochs at $3 \\times 10^{-4}$ each")["facts"],
+                         [{"kind": "number", "old": "50", "new": "80"}, {"kind": "math", "old": "10^{-3}", "new": "3 \\times 10^{-4}"}])
+        self.assertEqual(of("\\begin{equation} a + \\lambda b \\end{equation}", "\\begin{equation} a + \\frac{\\lambda}{2} b \\end{equation}"), {"kinds": ["number", "math"], "facts": []})
+        self.assertEqual(of("where $p<0.05$", "where $p<0.01$")["facts"], [{"kind": "number", "old": "0.05", "new": "0.01"}])
+
     def test_sections_and_context(self):
         """改动只落在公式或数字的一部分上时，也按完整的那一段判断；章节跟着 \\input 走。"""
         main = "\\begin{document}\nIntro text.\n\\input{s/a}\nTail text.\n\\end{document}\n"

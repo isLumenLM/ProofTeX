@@ -142,6 +142,15 @@ class GitTest(_Env):
         hs = vcs._hunks("a.tex", old, new, 0)
         self.assertEqual(len(hs), 60)
         self.assertEqual({(new[h["span"][0]:h["span"][1]], h["restore"]) for h in hs}, {("leftover", "remaining")})
+        rows = new.splitlines()  # 删了一行、又加了一行：其余的仍一行对一行
+        more = "\n".join([*rows[:9], *rows[10:30], "A completely unrelated remark about budgets.", *rows[30:]]) + "\n"
+        hs = vcs._hunks("a.tex", old, more, 0)
+        self.assertEqual(len(hs), 61)
+        self.assertEqual([h["restore"][:14] for h in hs if h["restore"] != "remaining"], ["Observation 9 ", ""])
+        text = more
+        for h in reversed(hs):
+            text = text[:h["span"][0]] + h["restore"] + text[h["span"][1]:]
+        self.assertEqual(text, old)
         moved = new.replace("Observation 7 shows", "\\begin{quote} Observation 7 shows").replace("Observation 9 shows", "\\end{quote} Observation 9 shows")
         self.assertEqual(len(vcs._hunks("a.tex", old, moved, 0)), 1)  # 拆开会撤掉半个环境：不拆
 
