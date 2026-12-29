@@ -2144,7 +2144,7 @@ function renderFilter(hs) {
   };
   $("filter-kinds").replaceChildren(...[chip(null, "全部", "列出全部修改"), ...HUNK_KINDS.map((k) => chip(...k))].filter(Boolean));
   const names = [...new Set(hs.map(sectionOf))], sec = $("filter-section");
-  sec.hidden = names.length < 2;
+  sec.hidden = ui.only.section === null && (names.length < 2 || hs.length < 10); // 改得不多时，从头看就行
   const title = (s) => (s === ":other" ? "参考文献等其他文件" : s || "第一节之前");
   const options = ["全部章节", ...names.map((s) => `${title(s)}（${hs.filter((h) => sectionOf(h) === s && !isKept(h)).length}）`)];
   if (document.activeElement !== sec) {

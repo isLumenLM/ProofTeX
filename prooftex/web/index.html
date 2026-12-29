@@ -201,12 +201,14 @@
           <button type="button" id="btn-revert-all" class="quiet" title="撤回还没有保留的全部修改">全部撤回</button></div>
         <div id="change-filter" hidden>
           <div id="filter-kinds" role="group" aria-label="只看某一类修改"></div>
-          <div class="filter-more"><select id="filter-section" aria-label="只看某一节"></select>
-            <label class="where"><input type="checkbox" id="hide-kept"> 隐藏已保留</label></div>
+          <select id="filter-section" aria-label="只看某一节"></select>
         </div>
-        <p id="mark-state" class="where" role="status" hidden></p>
         <ol id="change-list" class="list"></ol>
-        <div id="change-summary"></div>
+        <div id="change-foot">
+          <p id="mark-state" class="where" role="status" hidden></p>
+          <div id="change-summary"></div>
+          <label class="where"><input type="checkbox" id="hide-kept"> 隐藏已保留</label>
+        </div>
       </section>
       <section id="panel-translation" class="panel" role="tabpanel" aria-labelledby="tab-translation" hidden>
         <div class="ft-bar">

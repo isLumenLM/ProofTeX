@@ -555,6 +555,8 @@ async function part1() {
   await cdp.shot("06b-kept");
   await cdp.click(`#change-list .item.kept`);
   await cdp.waitFor(`document.querySelector("#change-list .item.kept.active .keep")`, 3000, "选中已保留的修改");
+  const still = await cdp.eval(`(() => { const top = () => document.getElementById("change-list").getBoundingClientRect().top, m = document.getElementById("mark-state"), was = m.hidden, a = (m.hidden = true, top()), b = (m.hidden = false, top()); m.hidden = was; return [a, b]; })()`);
+  check(still[0] === still[1], "排修订稿的进度出现时，修改列表不跟着往下跳", still);
   await cdp.click(`#change-list .item.kept .keep`);
   await cdp.waitFor(`document.getElementById("change-count").textContent === "2"`, 3000, "取消保留");
   await key("f", "KeyF", 2);
