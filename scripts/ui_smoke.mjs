@@ -248,7 +248,7 @@ async function openPage() {
 const SIDE = `!document.body.classList.contains("side-hidden")`;
 
 function noErrors() {
-  const unexpected = pageErrors.filter((e) => !/favicon/.test(e));
+  const unexpected = pageErrors.filter((e) => !/favicon|status of 409/.test(e));
   check(unexpected.length === 0, "页面无脚本错误或控制台报错", unexpected.slice(0, 10));
 }
 
@@ -1190,7 +1190,7 @@ out.close()`, path.join(REPO, "prooftex", "sample"), zipPath], { encoding: "utf-
   await cdp.eval(`window.holdBuild = false`);
   await sleep(1500);
   check(await cdp.eval(`document.getElementById("toast").hidden && document.getElementById("project-name").textContent === "unzipped"`), "切换前发起的编译不会影响现在这份");
-  const refused = pageErrors.findIndex((e) => e.includes("/api/build") && e.includes("400")); // 晚到的编译请求被拒绝，浏览器会记一条
+  const refused = pageErrors.findIndex((e) => e.includes("/api/build") && e.includes("409")); // 晚到的编译请求被拒绝，浏览器会记一条
   check(refused >= 0, "切换后才到的请求被拒绝，不会用在另一份稿件上");
   if (refused >= 0) pageErrors.splice(refused, 1);
   const two = path.join(paper2, "main.tex");

@@ -561,6 +561,7 @@ textarea[data-draft^="reply:"] { min-height: 0 !important; }
 .diff ins { color: var(--ins); text-decoration-thickness: 1.25px; text-underline-offset: 4px; }
 .dots { font-style: normal; } .dots:first-child { margin-right: .3em; } .dots:last-child { margin-left: .3em; }
 .kept-mark { position: absolute; top: 15px; right: 0; color: var(--ins); } .kept-mark .i { width: 13px; height: 13px; } .kept-mark .said { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.diff :is(del, ins) { white-space: pre-line; } /* 折行时，行尾的空格不划线 */
 .diff .glued { margin-left: 3px; }
 :is(.diff, blockquote, .now) .cell { display: inline-block; height: 1.05em; margin: 0 .3em; border-left: 1px solid var(--line); vertical-align: -.16em; } /* 表格两格之间 */
 .rv-from { margin-top: 5px; font: 14.5px/1.5 var(--song); color: var(--muted); } .balloon .rv-from { margin-top: 0; }

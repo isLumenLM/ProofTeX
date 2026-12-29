@@ -178,7 +178,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._error(HTTPStatus.FORBIDDEN, "bad_origin", "来源不被允许")
             return self._api(method, path)
         except ProofTeXError as e:
-            status = HTTPStatus.NOT_FOUND if e.code.endswith("not_found") else HTTPStatus.BAD_REQUEST
+            status = HTTPStatus.CONFLICT if e.code == "switched" else HTTPStatus.NOT_FOUND if e.code.endswith("not_found") else HTTPStatus.BAD_REQUEST
             self._json(status, {"ok": False, "error": {"code": e.code, "message": e.message, **e.details}})
         except (ValueError, KeyError, TypeError) as e:
             self._error(HTTPStatus.BAD_REQUEST, "bad_request", str(e))
@@ -297,7 +297,9 @@ class Handler(BaseHTTPRequestHandler):
         p = self.app.project()
         try:
             seen = self.headers.get("X-ProofTeX-Paper")
-            if method == "POST" and seen and unquote(seen) != str(p.root):  # 另一个窗口刚切换了稿件：别把批注写进别的论文
+            # 刚切换了稿件（也可能在另一个窗口里）：别把批注写进别的论文，也别把这一份的 PDF 当成那一份的给出去。
+            # 页面靠 /api/state 得知换了稿件，它不受限制
+            if seen and unquote(seen) != str(p.root) and path != "/api/state":
                 raise ProofTeXError("switched", "ProofTeX 已切换到另一份稿件，这一步没有执行")
             self._project_api(method, path, p)
         finally:

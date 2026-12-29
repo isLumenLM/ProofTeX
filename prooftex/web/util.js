@@ -21,7 +21,7 @@ export const $ = (id) => document.getElementById(id);
 export const px = (o) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, `${v}px`]));
 
 export async function api(path, body) {
-  const opts = { headers: { "X-ProofTeX-Token": TOKEN, ...(paper && body !== undefined ? { "X-ProofTeX-Paper": encodeURIComponent(paper) } : {}) } };
+  const opts = { headers: { "X-ProofTeX-Token": TOKEN, ...(paper && !path.startsWith("/api/state") ? { "X-ProofTeX-Paper": encodeURIComponent(paper) } : {}) } };
   if (body !== undefined) {
     opts.method = "POST";
     opts.headers["Content-Type"] = "application/json";

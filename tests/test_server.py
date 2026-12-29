@@ -49,6 +49,17 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(post(str(self.t.tmp / "别的论文"))["error"]["code"], "switched")
         self.assertEqual(len(post(self.app.project_path)["comments"]), 1)
 
+        def get(path, paper):
+            c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+            self.addCleanup(c.close)
+            c.request("GET", path, headers={"Host": f"127.0.0.1:{self.port}", "X-ProofTeX-Token": self.app.token, "X-ProofTeX-Paper": quote(paper)})
+            r = c.getresponse()
+            r.read()
+            return r.status
+        other = str(self.t.tmp / "别的论文")
+        self.assertEqual([get("/api/pdf/1", other), get("/api/pdf/1", self.app.project_path)], [409, 200])  # 编号会重复：别把这一份的 PDF 当成那一份的
+        self.assertEqual(get("/api/state", other), 200)  # 靠它得知已经换了稿件
+
     def test_switch_while_building(self):
         other = self.t.tmp / "other"
         shutil.copytree(self.t.root, other)
