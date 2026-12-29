@@ -5,17 +5,18 @@
 // 批注和论文内容一律作为数据处理：只用 textContent 写入页面，不拼接 HTML。
 import * as pdfjsLib from "/static/vendor/pdfjs/pdf.min.mjs";
 import { clientRectToPdf, dragRect, mergeLineRects, pdfRectToCss, splitBlocks, stackNotes } from "/static/geometry.js";
-import { CELL, changedIds, plainMath, plainTex, readableDiff, readablePair, scripts, share, wordDiff } from "/static/diff.js";
+import { CELL, changedIds, legible, plainMath, plainTex, readableDiff, readablePair, scripts, share, wordDiff } from "/static/diff.js";
 import { FORMULA, findSentence, groupLines, linkLines, nearestBox, paragraphAt, sentenceAt, twoColumns } from "/static/lines.js";
 import { changesFor, handledIds } from "/static/link.js";
 import { destPoint, excerpt, linkAreas } from "/static/links.js";
 import { mentions, rank, rankBelow, startOn } from "/static/place.js";
 import { isOwn, mentionsOn, spoken, targets, whereTo } from "/static/refs.js";
+import { blocks, oneLine } from "/static/say.js";
 import * as find from "/static/find.js";
 import * as fulltext from "/static/fulltext.js";
 import { plainly } from "/static/texerrors.js";
 import { allMatches, restOnPage, squash, tidy, withGaps } from "/static/text.js";
-import { $, TOKEN, api, ask, calm, el, expose, fail, fill, fmtSeconds, fmtTime, hideToast, icon, prose, px, request, seal, setPaper, showStale, slide, store, toast, uid, undoing, vanish } from "/static/util.js";
+import { $, TOKEN, api, ask, calm, el, expose, fail, fill, fmtSeconds, fmtTime, hideToast, icon, px, request, seal, setPaper, showStale, slide, store, toast, uid, undoing, vanish } from "/static/util.js";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = "/static/vendor/pdfjs/pdf.worker.min.mjs";
 
@@ -135,8 +136,8 @@ const shelved = () => !!ui.shelf && undoing.run === ui.shelf && !$("toast").hidd
 const PLAIN_AFTER = 800; // 修订稿超过这么久（毫秒）还没排好，就先显示普通 PDF
 const AT_ONCE = 300; // 刚打开稿件时，只等这么久：以前排好过的很快就能拿到，直接打开它，免得先画一遍普通的再换
 
-/** 带上下标记号的文字变成页面上的节点。 */
-const rich = (text) => scripts(text).map((x) => (x.at ? el(x.at, { text: x.text }) : x.text));
+/** 带记号的文字变成页面上的节点：上下标，表格各格之间的细线。 */
+const rich = (text) => text.split(CELL).flatMap((t, i) => [...(i ? [el("i", { class: "cell" })] : []), ...scripts(t).map((x) => (x.at ? el(x.at, { text: x.text }) : x.text))]);
 
 function diffNode(h) {
   const box = el("div", { class: "diff" }), parts = readableDiff(...readablePair(h.old_text || "", h.new_text || "", { file: h.file, cut: h.cut?.[0] }));
@@ -146,8 +147,7 @@ function diffNode(h) {
   parts[0] = { ...parts[0], text: parts[0].text.replace(h.cut?.[0] ? /^\s+/ : /^\s*\n/, "") };
   parts.push({ ...parts.pop() });
   parts.at(-1).text = parts.at(-1).text.trimEnd();
-  const cells = (text) => text.split(CELL).flatMap((x, i) => (i ? [el("i", { class: "cell" }), ...rich(x)] : rich(x))); // 表格各格之间画一道细线
-  for (const part of parts) box.append(...(part.op === "eq" ? cells(part.text) : [el(part.op, {}, ...cells(part.text))]));
+  for (const part of parts) box.append(...(part.op === "eq" ? rich(part.text) : [el(part.op, {}, ...rich(part.text))]));
   if (h.cut?.[0]) box.prepend("… ");
   if (h.cut?.[1]) box.append(" …");
   return box;
@@ -1191,9 +1191,35 @@ async function follow(link) {
 }
 
 // ---------- 批注和回复里提到的“图 2”“第 3 节”：也能指着看、点过去 ----------
-/** 一段话。认得出去处的编号下面有一道点线。 */
-const talk = (text) => prose(text).flatMap((t) => {
-  if (typeof t !== "string") return [t];
+/** 引文：和 rich 一样，上下标叠着放。改动的对比不能叠：上下标可能一个改了一个没改。 */
+const printedLike = (text) => text.split(CELL).flatMap((t, i) => [...(i ? [el("i", { class: "cell" })] : []), ...stacked(scripts(t), (x) => [x.at ? el(x.at, { text: x.text }) : x.text])]);
+
+/** 一段话：分段、列表、公式和代码都排出来。 */
+const talk = (text) => blocks(text).map((b) => {
+  if (b.kind === "gap") return el("span", { class: "brk" });
+  if (b.kind === "code") return el("code", { class: "say-code", text: b.text });
+  if (b.kind === "math") return el("span", { class: "math say-math" }, ...symbols(b.text));
+  if (b.kind === "table") return el("table", { class: "say-table" }, ...b.rows.map((r, i) => el("tr", {}, ...r.map((c) => el(i ? "td" : "th", {}, ...spans(c))))));
+  if (b.kind === "li") return el("span", { class: b.mark ? "say-li" : "say-li dot", style: b.deep ? `--deep:${b.deep}` : null }, el("span", { class: "mk", text: b.mark || "•" }), ...spans(b.spans));
+  return b.kind === "p" ? spans(b.spans) : el("span", { class: `say-${b.kind}` }, ...spans(b.spans));
+}).flat();
+
+const spans = (list) => list.flatMap((x) => (x.t === "code" ? [el("code", { text: x.text })] : x.t === "math" ? [el("span", { class: "math" }, ...symbols(x.text))] : x.t ? [el(x.t, {}, ...spans(x.spans))] : mentioned(x.text)));
+/** 各段依次变成节点；紧挨着的下标和上标叠在一起。 */
+const stacked = (list, draw) => list.flatMap((x, i) => {
+  const pair = (a, b) => a?.at && b?.at && a.at !== b.at;
+  if (pair(list[i - 1], x) && !pair(list[i - 2], list[i - 1])) return [];
+  const y = list[i + 1];
+  return pair(x, y) ? [el("span", { class: "both" }, ...[x, y].sort((a, b) => (a.at < b.at ? 1 : -1)).map((z) => el("span", {}, ...draw({ text: z.text }))))] : draw(x);
+});
+/** 公式：单个字母是变量，用斜体；log、max 这样的词用正体。 */
+const symbols = (text) => stacked(scripts(text), (x) => {
+  const parts = x.text.split(/((?<![A-Za-z])[A-Za-z](?![A-Za-z])|[α-ωϑ])/).map((s, i) => (i % 2 ? el("i", { text: s }) : s)).filter((s) => s !== "");
+  return x.at ? [el(x.at, {}, ...parts)] : parts;
+});
+
+/** 认得出去处的编号下面有一道点线。 */
+function mentioned(t) {
   const out = [];
   let at = 0;
   for (const m of spoken(t)) {
@@ -1204,7 +1230,7 @@ const talk = (text) => prose(text).flatMap((t) => {
     at = m.to;
   }
   return [...out, t.slice(at)];
-});
+}
 
 function bind(n, map) {
   if (n.map === map) return;
@@ -2529,11 +2555,11 @@ function renderComment(c) {
   if (c.review) li.append(el("div", { class: "rv-from", text: reviewLabel(ui.reviewOnly ? { ...c.review, reviewer: "" } : c.review) }));
   const quote = a.selected_text || (a.kind === "region" ? "" : a.source_text) || "";
   if (c.change) li.append(diffNode(c.change));
-  else if (quote) li.append(el("blockquote", {}, el("span", { text: tidy(quote) })));
+  else if (quote) li.append(el("blockquote", {}, el("span", {}, ...printedLike(tidy(legible(quote))))));
   if (a.file && a.locate_status !== "ok" && !closed && !handled(c)) li.append(el("div", { class: "where", text: "这里的原文后来改动过，位置可能不准。" }));
   if (ui.editing === c.id && !(active && inNote())) { li.append(...editForm(c)); return li; }
   li.append(el("div", { class: "body" }, here ? replyButton(c, 0) : null, ...talk(c.body)));
-  if (handled(c) && a.note === "rewritten" && !c.change && active) li.append(el("div", { class: "now" }, el("span", { class: "who", text: "现在：" }), a.source_text));
+  if (handled(c) && a.note === "rewritten" && !c.change && active) li.append(el("div", { class: "now" }, el("span", { class: "who", text: "现在：" }), ...printedLike(legible(a.source_text || ""))));
   if (c.replies.length) li.append(commentThread(c, here));
   if (active) li.append(el("div", { class: "source", title: "对 AI 说起这条批注时可以用这个编号", text: [c.id, a.file && place(a.file, a.line_start)].filter(Boolean).join("，") }));
   if (c.review) li.append(responseBox(c, here));
@@ -2684,7 +2710,7 @@ function redraw(ids = null) {
 const speaker = (r) => r.name || (r.actor === "author" ? "你" : r.agent_name || "AI");
 /** 批注里的某一句：0 是批注本身，其余是回复的 id。 */
 const sayOf = (c, id) => (id === 0 ? { actor: "author", name: c.review ? c.review.reviewer || "审稿意见" : "", text: c.body } : c.replies.find((r) => r.id === id));
-const quoted = (c, id) => { const r = sayOf(c, id); return r ? `${speaker(r)}：${r.text.replace(/\s+/g, " ").slice(0, 80)}` : ""; };
+const quoted = (c, id) => { const r = sayOf(c, id); return r ? `${speaker(r)}：${oneLine(r.text).slice(0, 80)}` : ""; };
 
 /** 这句是谁说的。便签（note）上字体和颜色已经分得清，名字只给读屏软件念；不止一个 AI 说过话时才写出来。 */
 const who = (c, r, note) => el("span", { class: note && !r.name && (r.actor === "author" || new Set(c.replies.filter((x) => x.actor === "agent").map(speaker)).size < 2) ? "who aloud" : "who", text: speaker(r) });

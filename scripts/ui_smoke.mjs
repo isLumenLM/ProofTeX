@@ -988,6 +988,10 @@ async function part4() {
   await cdp.clickAt(...await word(1));
   const there = await cdp.waitFor(`document.getElementById("page-input").value === "1" && document.getElementById("peek").hidden`, 4000, "点过去").catch(() => false);
   check(shown && there && await cdp.eval(`[...document.querySelectorAll("#comment-list .spoken:not(.to)")].map((n) => n.textContent).join()`) === "第 9 页", "AI 回复里的“表 1”“第一节”也能指着看、点过去；没有的页不画线", [shown, there]);
+  check(cli("reply", rid, "**两种**都行：\n\n- 用 $\\frac{\\lambda}{2}\\|\\theta\\|_2^2$\n- 见表 1 和 `a_b`\n\n| 甲 | 乙 |\n|---|---|\n| 1 | 2 |").ok, "AI 回复里有列表、公式和表格");
+  await cdp.waitFor(`document.querySelector("#comment-list .thread .say-table")`, 10000, "排好的回复").catch(() => null);
+  const laid = await cdp.eval(`(() => { const li = [...document.querySelectorAll("#comment-list .thread li.agent")].find((x) => x.querySelector(".say-table")); return li && [li.querySelector("b").textContent, li.querySelectorAll(".say-li").length, li.querySelector(".math").textContent, li.querySelectorAll(".math .both > span").length, li.querySelector("code").textContent, li.querySelectorAll(".say-table td").length, li.querySelectorAll(".spoken").length, /[$*|]|\\\\/.test(li.textContent)]; })()`);
+  check(JSON.stringify(laid) === JSON.stringify(["两种", 2, "λ/2\u2009‖θ‖22", 2, "a_b", 2, 1, false]), "回复排成列表、公式和表格，不露记号，里面的“表 1”照样能点", laid);
 
   noErrors();
 }

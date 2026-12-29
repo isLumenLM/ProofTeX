@@ -141,6 +141,9 @@ function forReading(s, refs, labels, heads) {
   return plainTex(t, false).replace(/\ue000(\d+)\ue001/g, (_, i) => kept[i]);
 }
 
+/** 单独一段源码，换成给人读的样子；本来就是排出来的文字时照原样。 */
+export const legible = (s) => (/\\[A-Za-z%&_#$({[]|\$[^$]+\$|\\\\/.test(s) ? forReading(s, true, true, true).trim() : s);
+
 /** 没有配对的右括号在哪里；没有时为 -1。 */
 function loose(s) {
   for (let i = 0, depth = 0; i < s.length; i++) {

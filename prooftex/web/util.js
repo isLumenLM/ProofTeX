@@ -113,9 +113,6 @@ export function expose(li) {
   if ((r.top < box.top - 1 || r.bottom > box.bottom + 1) && (r.height < box.height || r.top > box.top)) li.scrollIntoView({ block: "nearest" });
 }
 
-/** 分了段的文字：段间隔开半行，不空出一整行。 */
-export const prose = (text) => (text || "").trim().split(/\n\s*\n/).flatMap((t, i) => (i ? [el("span", { class: "brk" }), t] : [t]));
-
 /** 等它的动画放完再拿掉；所在的地方没有显示、关了动画时，马上拿掉。 */
 export const vanish = (node) => Promise.allSettled(node.getAnimations().map((a) => a.finished)).then(() => node.remove());
 

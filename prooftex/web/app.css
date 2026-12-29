@@ -295,6 +295,21 @@ body.alt-drag .page { cursor: crosshair; }
 .balloon:is(:hover, .hover, :focus-within) .b-ok { opacity: 1; }
 .b-ok:hover:not(:disabled) { background: var(--ins); color: var(--slip); }
 .brk { display: block; height: .5em; }
+/* 批注和回复里的列表、公式、代码和表格 */
+.math { font-family: var(--song); font-size: 1.09em; } .math i { font-style: italic; }
+:is(.diff, .facts, .math, blockquote, .now) :is(sup, sub) { font-size: .72em; line-height: 0; }
+.both { display: inline-flex; flex-direction: column; margin-left: .06em; font-size: .7em; line-height: 1.04; vertical-align: .56em; }
+.say-li { display: block; --in: 1.45em; position: relative; padding-left: calc(var(--in) * (var(--deep, 0) + 1)); } .say-li.dot { --in: 1.05em; }
+.say-li + .say-li { margin-top: 2px; }
+.say-li > .mk { position: absolute; left: calc(var(--in) * var(--deep, 0)); font-variant-numeric: tabular-nums; opacity: .75; }
+.say-head { display: block; font-weight: 600; }
+.say-quote { display: block; padding-left: 10px; border-left: 2px solid var(--line); }
+.say-math { display: block; padding: 4px 0; text-align: center; }
+:is(.body, .b-body, .b-reply, .thread, .why, #ai-text, .resp-text) code { padding: .1em .32em; border-radius: 3px; background: var(--wash); font: .9em/1.4 var(--mono); }
+code.say-code { display: block; margin: 5px 0; padding: 8px 10px !important; font-size: 12px !important; line-height: 1.55 !important; }
+.say-table { margin: 5px 0; border-top: 1.5px solid; border-bottom: 1.5px solid; border-collapse: collapse; white-space: normal; }
+.say-table :is(th, td) { padding: 2px 14px 2px 0; text-align: left; vertical-align: top; } .say-table th { border-bottom: 1px solid; font-weight: 600; }
+.item:not(.active) .why-ask :is(.say-li, .say-head, .say-quote, .say-math, .say-code) { display: inline; padding: 0; } .item:not(.active) .why-ask :is(.brk, .mk, .say-table) { display: none; }
 .b-body, .b-reply, .item .body, .thread li, #ai-text p, .why, .guide dd { text-wrap: pretty; } /* 末行不剩一个字 */
 .balloon .b-body, .balloon .b-reply { white-space: pre-wrap; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
 .balloon .b-reply { margin-top: 4px; font: 13.5px/1.6 var(--sans); color: var(--ink); -webkit-line-clamp: 3; }
@@ -532,8 +547,7 @@ textarea[data-draft^="reply:"] { min-height: 0 !important; }
 .diff del { color: var(--del); text-decoration-thickness: 1.25px; }
 .diff ins { color: var(--ins); text-decoration-thickness: 1.25px; text-underline-offset: 4px; }
 .diff del + ins, .diff ins + del { margin-left: 3px; }
-.diff :is(sup, sub), .facts :is(sup, sub) { font-size: .72em; line-height: 0; }
-.diff .cell { display: inline-block; height: 1.05em; margin: 0 .3em; border-left: 1px solid var(--line); vertical-align: -.16em; } /* 表格两格之间 */
+:is(.diff, blockquote, .now) .cell { display: inline-block; height: 1.05em; margin: 0 .3em; border-left: 1px solid var(--line); vertical-align: -.16em; } /* 表格两格之间 */
 .rv-from { margin-top: 5px; font: 14.5px/1.5 var(--song); color: var(--muted); } .balloon .rv-from { margin-top: 0; }
 .rv-head { margin: 0 20px; padding: 20px 0 6px; border-bottom: 1px solid var(--line); font: 18px/1.5 var(--song); }
 .resp { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line); font: 13.5px/1.6 var(--sans); }
