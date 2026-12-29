@@ -33,6 +33,8 @@ const ui = {
   fit: !Number(store.get("zoom")), // 随窗口适合宽度；手动缩放后关闭，下次打开沿用上次的比例
   margins: true, // 是否有地方画页边批注
   twoSides: false, // 双栏稿的译文：左栏的便签放在左边
+  lost: [], // 没存上、等着回来的批注
+  just: null, // 刚存好的那一条，还收得回来
   slip: null, // 放在页边的纸条（正在写的批注、正在看的修改）占着哪里，别的便签给它让开
   state: null,
   stateKey: "",
@@ -130,7 +132,7 @@ const showNotes = () => store.get("notes", true);
 /** 作者正在写东西：此时不更换页面。 */
 const writing = () => !!(ui.draft && $("composer-body").value.trim()) || !$("editor").hidden;
 /** 批注框开着、正按着鼠标选字或输入法正在组字：也先不换页，免得选区和批注框突然消失。 */
-const hold = () => writing() || !!ui.draft || (!!ui.commenting && !$("chg-pop").hidden) || !!ui.down || !!ui.drag || ui.composing || shelved();
+const hold = () => writing() || !!ui.draft || (!!ui.commenting && !$("chg-pop").hidden) || !!ui.down || !!ui.drag || ui.composing || shelved() || !!ui.lost.length;
 /** 刚放弃的批注还能撤销：页面不动，撤销时才回得到原处。 */
 const shelved = () => !!ui.shelf && undoing.run === ui.shelf && !$("toast").hidden;
 const PLAIN_AFTER = 800; // 修订稿超过这么久（毫秒）还没排好，就先显示普通 PDF
@@ -3151,10 +3153,11 @@ function formulaAt(info, pt, blank) {
 
 function onPointerDown(ev) {
   unpeek();
-  if (ev.button !== 0 || ev.target.closest(".popover, .obj-btn, .line-add, .balloon")) return;
+  if (ev.button !== 0 || ev.target.closest(".popover, .obj-btn, .line-add, .next-here, .balloon")) return;
   const info = pageInfoAt(ev.target);
   hideChangePop();
   hideLineAdd();
+  hideOffer();
   if (ui.draft && !$("composer-body").value.trim()) closeComposer(); // 空的批注框：点别处即关闭
   if (!info) return catchUp();
   ui.down = { x: ev.clientX, y: ev.clientY };
@@ -3227,7 +3230,7 @@ function onPointerMove(ev) {
     Object.assign(d.style, pdfRectToCss([Math.min(s[0], cur[0]), Math.min(s[1], cur[1]), Math.max(s[0], cur[0]), Math.max(s[1], cur[1])]));
     return;
   }
-  if (ev.buttons || !ev.target.closest?.("#pages") || ev.target.closest(".balloon, .obj-btn, .line-add")) return ev.target.closest?.(".balloon") ? undefined : pointAt(null);
+  if (ev.buttons || !ev.target.closest?.("#pages") || ev.target.closest(".balloon, .obj-btn, .line-add, .next-here")) return ev.target.closest?.(".balloon") ? undefined : pointAt(null);
   const info = pageInfoAt(ev.target);
   const pt = info && toPdf(ev, info), link = info && linkAt(info, pt);
   const note = info && !link && hitAt(info, pt, "comment"), onMark = !!(note || (info && !link && (hitAt(info, pt, "change") || barAt(info, pt))));
@@ -3337,8 +3340,37 @@ function clickAt(ev) {
   }
 }
 
+/** 选好了字：没在写，就开始写；正写着一条，不打断，在旁边问一声。 */
 function commentSelection() {
-  if (writing()) return; // 正在写批注时不打断
+  const d = $("editor").hidden && selected();
+  if (d) writing() ? offerNext(d) : openComposer(d);
+}
+
+let offer = null;
+const hideOffer = () => { offer?.btn.remove(); offer = null; };
+/** 写到一半又去选字，可能是要抄进批注里，也可能是想批下一处：留着选区（能复制），给一个去处。 */
+function offerNext(d) {
+  hideOffer();
+  const info = ui.pages.find((p) => p.num === d.page), r = d.rects.at(-1);
+  if (!info || ui.placing) return;
+  const btn = el("button", { type: "button", class: "next-here", title: "先存好正在写的这条，再批注这里（Ctrl+Enter）", onclick: (ev) => { ev.stopPropagation(); nextHere(); } }, icon("plus"), "批注这里");
+  btn.addEventListener("mousedown", (ev) => ev.preventDefault());
+  btn.style.left = `${Math.min(r[2] * info.scale + 8, info.el.clientWidth - 104)}px`;
+  btn.style.top = `${r[3] * info.scale + 4}px`;
+  info.el.append(btn);
+  offer = { d, btn };
+}
+
+/** 存好正在写的；刚才另选了一处的，接着写那一处。 */
+function nextHere() {
+  const d = offer?.d;
+  hideOffer();
+  saveComposer();
+  if (d) openComposer(d);
+}
+
+/** 选中的文字在哪一页、哪几行。 */
+function selected() {
   const sel = window.getSelection();
   if (!sel || sel.isCollapsed || !sel.rangeCount) return;
   const range = sel.getRangeAt(0);
@@ -3352,9 +3384,9 @@ function commentSelection() {
   // 只选了公式里的一部分：公式的文字和源码逐字对不上，按整个公式定位，同时记下选的是哪一部分
   const inside = (r) => objectAt(info, [(r[0] + r[2]) / 2, (r[1] + r[3]) / 2]), obj = inside(rects[0]);
   if (obj?.kind === "equation" && rects.every((r) => inside(r) === obj)) {
-    return openComposer({ ...objectDraft(info, obj), rects, text, label: "公式的一部分" });
+    return { ...objectDraft(info, obj), rects, text, label: "公式的一部分" };
   }
-  openComposer({ page: info.num, rects, text, label: pageInfoAt(range.endContainer) !== info ? "选区跨页，已取完整" : "" });
+  return { page: info.num, rects, text, label: pageInfoAt(range.endContainer) !== info ? "选区跨页，已取完整" : "" };
 }
 
 function openComposer(draft) {
@@ -3602,7 +3634,17 @@ function closeComposer() {
   $("composer").hidden = true;
   dropSlip($("composer"));
   $("composer-body").value = "";
+  hideOffer();
   if (page) drawNear(page);
+  if (ui.lost.length) setTimeout(bringBack);
+}
+
+/** 没存上、当时又在写别的批注：等手上这条写完，再带着原来的字回来。 */
+function bringBack() {
+  if (!ui.lost.length || ui.draft) return;
+  if (ui.down || ui.drag) return void setTimeout(bringBack, 300);
+  if ($("toast").classList.contains("bad")) hideToast(); // “它会回来”说过了
+  reopen(...ui.lost.shift());
 }
 
 /** 重画这一页和前后页：句子跨页时两页都有标记。 */
@@ -3623,17 +3665,31 @@ function dismissComposer() {
 }
 
 function reopen(d, text, error = "") {
-  if (ui.draft) return;
+  if (writing()) return void ui.lost.push([d, text, error]);
+  if (ui.draft) closeComposer();
   openComposer(d);
   $("composer-body").value = text;
   $("composer-error").textContent = error;
   placeComposer();
 }
 
+/** 刚存好的批注，按 Ctrl+Z 收回来接着写。AI 已经看过、回过的不收。 */
+function takeBack() {
+  const j = ui.just, c = j && comments().find((x) => x.id === j.id);
+  ui.just = null;
+  if (!c || ui.draft || !$("editor").hidden || j.at !== ui.loaded || Date.now() - j.time > 60000 || c.status !== "pending" || c.replies.length || c.body !== j.text) return false;
+  if (ui.active === c.id) ui.active = null;
+  commit((cs) => cs.filter((x) => x.id !== c.id), `/api/comments/${c.id}/delete`, {}).catch(fail);
+  const at = { page: j.d.page, rect: j.d.rects[0] }, y = depth(at) / $("viewer").clientHeight;
+  if (!(y > 0.02 && y < 0.8)) goTo(at.page, at.rect[1], 1 / 3, true);
+  reopen(j.d, j.text);
+  return true;
+}
+
 let temps = 0;
 /** 写好就落在页边，存在后台；没存上时纸条带着原来的字回来。 */
 async function saveComposer(ev) {
-  ev.preventDefault();
+  ev?.preventDefault();
   const text = $("composer-body").value.trim(), d = ui.draft;
   if (!text || !d) return;
   const c = { id: `new${++temps}`, body: text, status: "pending", version: 1, replies: [], submissions: [], change: null, review: null,
@@ -3655,10 +3711,13 @@ async function saveComposer(ev) {
     for (const m of noteAt.values()) if (m.has(c.id)) m.set(comment.id, m.get(c.id)); // 有了正式的编号，便签还在原处
     if (ui.active === c.id) ui.active = comment.id;
     if (ui.fresh?.id === c.id) ui.fresh.id = comment.id;
+    for (const n of document.querySelectorAll(`[data-id="${c.id}"]`)) n.dataset.id = comment.id; // 还是同一张，不要淡出再来一张
     c.id = comment.id;
+    ui.just = { id: comment.id, d, text, at: ui.loaded, time: Date.now() };
   } catch (e) {
     ui.state.comments = comments().filter((x) => x !== c);
     redraw();
+    if (writing()) toast(`上一条批注没有存上：${e.message}。写完这条，它会回来`, { bad: true });
     reopen(d, text, e.message);
     return;
   } finally { landed(); }
@@ -3708,6 +3767,8 @@ function resetForProject(project) {
   fulltext.reset();
   closeComposer();
   hideChangePop();
+  ui.lost = [];
+  ui.just = null;
   undoing.next = null; // 上一份稿件的消息不带过来
   hideToast();
   closeFind();
@@ -3784,7 +3845,7 @@ async function browse(path) {
 }
 
 // ---------- 稿件：切换和总览 ----------
-const unsaved = () => writing() || !!$("general-body").value.trim() || [...ui.drafts.values()].some((v) => v.trim());
+const unsaved = () => writing() || !!ui.lost.length || !!$("general-body").value.trim() || [...ui.drafts.values()].some((v) => v.trim());
 
 /** 换到别的稿件之前：记下读到哪里；有没写完的内容先问一声。 */
 async function leave() {
@@ -4239,6 +4300,8 @@ function onKey(ev) {
     if (ev.key === "s") { ev.preventDefault(); if ($("editor").hidden) build(); return; }
     if (ev.key === "f" && ui.loaded) { ev.preventDefault(); openFind(); return; }
     if (ev.key === "z" && !$("toast").hidden && !$("toast-undo").hidden && !ev.target.closest("input, textarea")) { ev.preventDefault(); $("toast-undo").click(); return; }
+    if (ev.key === "z" && !ev.target.closest("input, textarea") && takeBack()) { ev.preventDefault(); return; }
+    if (ev.key === "Enter" && ui.draft && writing() && !ev.target.closest("input, textarea")) { ev.preventDefault(); nextHere(); return; }
   }
   if (ui.loaded && (ev.key === "F3" || (mod && !ev.altKey && ev.key.toLowerCase() === "g"))) {
     ev.preventDefault();
@@ -4258,6 +4321,7 @@ function onKey(ev) {
     return;
   }
   if (mod || ev.altKey || ev.target.closest("input, textarea, select")) return;
+  if (ui.draft && (ev.key === "Process" || (ev.key.length === 1 && ev.key !== " "))) return $("composer-body").focus({ preventScroll: true }); // 点过别处再接着打字：字还是写进纸条，不当快捷键
   if (ev.key === "?") return $("keys-dialog").showModal();
   if (!has) return;
   if (PAGING.has(ev.key)) return pageKey(ev);
@@ -4390,6 +4454,7 @@ on("filter-section", "change", () => { const v = $("filter-section").value; $("f
 on("hide-kept", "change", () => { store.set("hideKept", $("hide-kept").checked); renderLists(); });
 on("toast-undo", "click", () => (undoing.run ? undoing.run() : changeSource("/api/undo", {}, "已撤销").catch(fail)));
 on("composer", "submit", saveComposer);
+on("composer-body", "focus", hideOffer);
 on("composer-cancel", "click", () => dismissComposer());
 on("composer-edit", "click", openEditor);
 submitKeys($("composer-body"), saveComposer, dismissComposer);

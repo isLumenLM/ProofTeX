@@ -240,6 +240,9 @@ body.alt-drag .page { cursor: crosshair; }
 .line-add { position: absolute; z-index: 5; display: grid; place-items: center; width: 22px; height: 22px; margin: -1px; padding: 0; border-radius: 50%; background: #1b5a77; color: #fff; cursor: pointer; }
 .line-add:hover:not(:disabled) { background: #144862; }
 .line-add .i { width: 14px; height: 14px; }
+.next-here { position: absolute; z-index: 6; display: inline-flex; align-items: center; gap: 4px; height: 28px; padding: 0 12px 0 8px; border-radius: 14px; background: #1b5a77; color: #fff; font: 13px/1 var(--sans); white-space: nowrap; box-shadow: 0 4px 12px rgba(10, 30, 27, .28); cursor: pointer; }
+.next-here:hover:not(:disabled) { background: #144862; }
+.next-here .i { width: 14px; height: 14px; }
 .obj-hover { position: absolute; z-index: 4; pointer-events: none; outline: 1.5px solid #1b5a77; outline-offset: 3px; border-radius: 1px; }
 .obj-hover button { position: absolute; right: -4px; bottom: calc(100% + 4px); height: 26px; padding: 0 11px; pointer-events: auto; border-radius: 3px 3px 0 0; background: #1b5a77; color: #fff; font-size: 12.5px; }
 .obj-hover button:hover:not(:disabled) { background: #144862; }

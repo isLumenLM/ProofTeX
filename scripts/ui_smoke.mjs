@@ -1017,6 +1017,49 @@ async function part4() {
   const laid = await cdp.eval(`(() => { const li = [...document.querySelectorAll("#comment-list .thread li.agent")].find((x) => x.querySelector(".say-table")); return li && [li.querySelector("b").textContent, li.querySelectorAll(".say-li").length, li.querySelector(".math").textContent, li.querySelectorAll(".math .both > span").length, li.querySelector("code").textContent, li.querySelectorAll(".say-table td").length, li.querySelectorAll(".spoken").length, /[$*|]|\\\\/.test(li.textContent)]; })()`);
   check(JSON.stringify(laid) === JSON.stringify(["两种", 2, "λ/2\u2009‖θ‖22", 2, "a_b", 2, 1, false]), "回复排成列表、公式和表格，不露记号，里面的“表 1”照样能点", laid);
 
+  step("连着写批注");
+  await cdp.eval(`document.activeElement.blur(), document.getElementById("viewer").scrollTop = 0`);
+  await sleep(500);
+  const write = async (text) => { await cdp.send("Input.insertText", { text }); await sleep(60); };
+  const pick = async (what) => { const w = await cdp.find(what); await cdp.drag(w.start, w.end); await sleep(120); };
+  const desk = () => cdp.eval(`[!document.getElementById("composer").hidden, document.getElementById("composer-body").value, document.getElementById("composer-quote").textContent, document.activeElement.id]`);
+  const bodies = () => cli("comments", "list").comments.filter((c) => c.status !== "resolved").map((c) => c.body);
+  await pick("widely used");
+  await cdp.eval(`(() => { window.__most = 0; new MutationObserver(() => { const n = [...document.querySelectorAll(".balloon")].filter((x) => x.textContent.includes("连写一")).length; window.__most = Math.max(window.__most, n); }).observe(document.getElementById("pages"), { childList: true, subtree: true }); })()`);
+  await write("连写一");
+  await pick("improves accuracy");
+  const beside = await cdp.eval(`[document.querySelector(".next-here")?.textContent, String(getSelection())]`);
+  check((await desk())[1] === "连写一" && beside[0] === "批注这里" && beside[1] === "improves accuracy", "写到一半去选别处：不打断，选区还能复制，旁边出现“批注这里”", beside);
+  await cdp.shot("10e-next-here");
+  await cdp.key("Enter", "Enter", 2);
+  await sleep(1500);
+  check(JSON.stringify(await desk()) === JSON.stringify([true, "", "improves accuracy", "composer-body"]) && bodies().includes("连写一"), "按 Ctrl+Enter 或点它：上一条存好，接着写这一处", await desk());
+  check(await cdp.eval(`window.__most`) === 1, "存好的便签一直是同一张，不闪出两张", await cdp.eval(`window.__most`));
+  await cdp.eval(`window.__fetch = fetch; window.fetch = (u, o) => (String(u).endsWith("/api/comments") && o?.method === "POST" ? new Promise((_, no) => setTimeout(() => no(new Error("断了")), 1500)) : __fetch(u, o))`);
+  const later = await cdp.find("consistent across");
+  await write("没存上的一条");
+  await cdp.key("Enter", "Enter", 2);
+  await sleep(100);
+  await cdp.drag(later.start, later.end);
+  await sleep(150);
+  await write("又一条");
+  await sleep(1800);
+  const busy = await desk();
+  await cdp.eval(`window.fetch = __fetch`);
+  await cdp.key("Enter", "Enter", 2);
+  await cdp.waitFor(`document.getElementById("composer-body").value === "没存上的一条" && document.getElementById("composer-error").textContent`, 5000, "没存上的回来").catch(() => {});
+  check(busy[1] === "又一条" && (await desk())[1] === "没存上的一条", "上一条没存上时不打断手上这条，写完它带着原来的字回来", [busy, await desk()]);
+  await cdp.key("Enter", "Enter", 2);
+  await sleep(1500);
+  check(["连写一", "又一条", "没存上的一条"].every((x) => bodies().includes(x)), "一条都没丢", bodies());
+  await cdp.key("z", "KeyZ", 2);
+  await sleep(1200);
+  check((await desk())[1] === "没存上的一条" && !bodies().includes("没存上的一条"), "刚存好就按 Ctrl+Z：收回来接着写", await desk());
+  await cdp.eval(`document.getElementById("viewer").focus()`);
+  await cdp.key("j", "KeyJ");
+  check((await desk())[3] === "composer-body", "点过别处再打字，字还是写进纸条，不当快捷键", await desk());
+  await cdp.key("Escape", "Escape");
+
   noErrors();
 }
 
