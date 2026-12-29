@@ -7,7 +7,7 @@ import * as pdfjsLib from "/static/vendor/pdfjs/pdf.min.mjs";
 import { clientRectToPdf, dragRect, mergeLineRects, pdfRectToCss, splitBlocks, stackNotes } from "/static/geometry.js";
 import { CELL, changedIds, gist, legible, ownSentence, plainMath, plainTex, readableDiff, readablePair, scripts, share, wordDiff } from "/static/diff.js";
 import { FORMULA, findSentence, groupLines, linkLines, nearestBox, paragraphAt, raised, sentenceAt, twoColumns } from "/static/lines.js";
-import { changesFor, handledIds } from "/static/link.js";
+import { changesFor, handledIds, sameChange, sameHunks } from "/static/link.js";
 import { destPoint, excerpt, linkAreas } from "/static/links.js";
 import { mentions, rank, rankBelow, startOn } from "/static/place.js";
 import { isOwn, mentionsOn, spoken, targets, whereTo } from "/static/refs.js";
@@ -46,7 +46,10 @@ const ui = {
   view: null, // 正在显示的修订稿；null 为原 PDF
   viewCmp: null, // 修订稿对应的对比（cmpId）
   viewKeep: new Set(), // 排这份修订稿时已经保留的：上面没有它们的红绿字
-  going: null, // 刚撤回、还没重新编译好的 { cmp, ids }
+  going: new Map(), // 刚撤回、还没重新编译好的：修改 id → 哪一次撤回 { edit }
+  renumbered: false, // 刚换上新的对比结果，列表还没重画
+  edits: 0, // 改过几次源码；编译开始时记下，编完就知道哪几次已经算进去了
+  back: null, // 撤销了一次撤回：那处修改编译好后回到列表里，还选中它
   viewPos: null, // 修订稿上各处修改的位置
   rev: null, // 最近一次请求的修订稿 { key, promise, view, pos, error }
   revTimer: 0,
@@ -115,7 +118,9 @@ const keyOf = (h) => {
   return key;
 };
 const isKept = (h) => ui.kept.has(keyOf(h));
-const pendingHunks = () => hunks().filter((h) => !isKept(h));
+const isGoing = (h) => ui.going.has(h.id); // 刚撤回的：编译好之前它还在页面和列表上，先淡下来
+const isOpen = (h) => !isKept(h) && !isGoing(h); // 还等作者定的
+const pendingHunks = () => hunks().filter(isOpen);
 const sectionOf = (h) => h.section ?? ":other"; // 不在正文里的文件（参考文献、宏包）归在一起
 const matches = (h, { kind, section } = ui.only) => (!kind || h.kinds.includes(kind)) && (section === null || sectionOf(h) === section);
 const filtered = () => !!ui.only.kind || ui.only.section !== null;
@@ -127,8 +132,6 @@ const cmpId = () => ui.cmp?.data && `${ui.cmp.data.build_id}:${ui.cmp.data.base.
 const staleView = () => !!ui.viewPos && ui.viewCmp !== cmpId();
 /** 一处修改在当前页面上的位置。 */
 const posOf = (h) => (staleView() ? [] : ui.viewPos ? ui.viewPos[h.id] : h.pos) || [];
-/** 刚撤回的：编译好之前它还在页面和列表上，先淡下来。 */
-const isGoing = (h) => !!ui.going && ui.going.cmp === cmpId() && ui.going.ids.has(h.id);
 /** 已经处理了，但页面上还是红绿字：新的修订稿没排好之前，先把颜色褪掉。 */
 const settled = (h) => !!ui.view && !staleView() && ((isKept(h) && !ui.viewKeep.has(h.id)) || isGoing(h));
 /** 列表中显示和排序用：新修订稿排好之前，先按原 PDF 的位置。 */
@@ -243,7 +246,7 @@ async function syncView() {
     else showEmpty("还没有编译过", "编译后，论文会显示在这里。", ["编译", () => build()]);
     return;
   }
-  if (ui.loaded && ui.loaded !== b.id && hold()) { ui.deferred = true; return; } // 写完再换页面，避免打断
+  if (ui.loaded && ui.loaded !== b.id && (hold() || ui.building?.redo)) { ui.deferred = true; return; } // 写完再换页面，避免打断；编译途中又撤回了别的，这一版已经过时，等下一版
   $("empty").hidden = true;
   if (!ui.docKey) showEmpty("正在打开", "", null, true);
   const root = ui.projectRoot;
@@ -288,7 +291,7 @@ async function showRevision(b, root, wanted) {
 /** 取得把修改排进正文的修订稿。返回 { view, pos }，view 为 null 表示显示原 PDF；返回 null 表示期间又有了新的请求。 */
 async function ensureMarkup(build) {
   const cmp = ui.cmp?.data;
-  if (!showMarks() || cmp?.build_id !== build || !pendingHunks().length) { ui.rev = null; renderMarkState(); return { view: null, pos: null }; }
+  if (!showMarks() || cmp?.build_id !== build || hunks().every(isKept)) { ui.rev = null; renderMarkState(); return { view: null, pos: null }; }
   const keep = hunks().filter(isKept).map((h) => h.id), key = `${ui.cmp.key}|${keep.join()}`;
   if (ui.rev?.key !== key) {
     const rev = { key, keep, cmp: cmpId(), view: null, pos: null, error: null, busy: true, start: Date.now() };
@@ -513,7 +516,7 @@ function toggleVersions(on = $("ver-menu").hidden) {
 
 async function ensureCompare() {
   const g = git(), b = ui.state?.shown_build;
-  if (!g?.enabled || !g.commits?.length || !b) { ui.cmp = null; return; }
+  if (!g?.enabled || !g.commits?.length || !b) { useCompare(null); return; }
   const base = baseSha();
   const key = `${b.id}:${base}:${g.head}`;
   if (ui.cmp?.key === key) return;
@@ -525,8 +528,27 @@ async function ensureCompare() {
   } catch (e) {
     cmp = { key, data: null, error: e.message };
   }
-  if (ui.wantCmp === key) ui.cmp = cmp; // 较早发出、较晚返回的对比结果不能覆盖新的
+  if (ui.wantCmp === key) useCompare(cmp); // 较早发出、较晚返回的对比结果不能覆盖新的
   else await waitCompare();
+}
+
+/** 换上新的对比结果。每次编译后修改都重新编号，按编号记着的（选中的、正在撤回的）要按内容跟到新的那处。 */
+function useCompare(cmp) {
+  const old = hunks(), now = cmp?.data?.hunks || [], to = sameHunks(old, now, isGoing), was = old.find((h) => h.id === ui.active);
+  if (was && !to.has(was)) letGo(); // 它已经不在了：放下，记住在哪，按 J 从那里接着走
+  ui.going = new Map(old.filter((h) => isGoing(h) && to.has(h)).map((h) => [to.get(h).id, ui.going.get(h.id)]));
+  const again = [...to].filter(([h, x]) => isKept(h) && keyOf(h) !== keyOf(x) && sameChange(h, x));
+  for (const [, x] of again) ui.kept.add(keyOf(x)); // 已经保留的，不因为旁边那处撤回了就再问一遍
+  if (again.length) saveKept();
+  if (ui.pop) ui.pop.id = to.get(old.find((h) => h.id === ui.pop.id))?.id;
+  ui.cmp = cmp;
+  const ids = new Map([...to].map(([h, x]) => [h.id, x.id]));
+  for (const li of $("change-list").querySelectorAll(".item")) li.dataset.id = ids.get(li.dataset.id) || ""; // 卡片换上新编号：重画时各自从原来的地方挪过去
+  if (was && ui.active) ui.active = to.get(was).id;
+  ui.renumbered = true;
+  if (ui.active) ui.back = null; // 已经去看别处了
+  const back = ui.back && sameHunks([ui.back], now).get(ui.back);
+  if (back) { ui.active = back.id; ui.back = null; }
 }
 
 /** 另一次刷新正在取最新的对比结果：等它完成。 */
@@ -2123,7 +2145,7 @@ async function accept(hs, cs, said, more = together(hs, cs)) {
       if (ids.length) await post("/api/comments/undo", { ids });
       redraw();
       toast("已撤销");
-      const back = hs.length === 1 && !cs.length ? hs[0].id : cs.length === 1 && !hs.length ? cs[0].id : null;
+      const back = hs.length === 1 && !cs.length ? sameHunks(hs, hunks()).get(hs[0])?.id : cs.length === 1 && !hs.length ? cs[0].id : null;
       if (back) select(back, { note: ui.at === "note" || !listShown() });
     } catch (e) { fail(e); }
   } });
@@ -2177,48 +2199,71 @@ function renderFilter(hs) {
   if (hs.length && filtered() && !hs.some((h) => matches(h))) ui.only = { kind: null, section: null }; // 换了对比版本，这一类已经没有了
   $("change-filter").hidden = hs.length < 2;
   const chip = (kind, text, title) => {
-    const of = hs.filter((h) => matches(h, { kind, section: ui.only.section })), n = of.filter((h) => !isKept(h)).length;
+    const of = hs.filter((h) => matches(h, { kind, section: ui.only.section })), n = of.filter(isOpen).length;
     return of.length || ui.only.kind === kind ? el("button", { type: "button", "data-kind": kind || "", "aria-pressed": String(ui.only.kind === kind), title, onclick: () => setFilter({ kind }) },
       text, el("span", { class: "n", text: n || "" })) : null;
   };
   $("filter-kinds").replaceChildren(...[chip(null, "全部", "列出全部修改"), ...HUNK_KINDS.map((k) => chip(...k))].filter(Boolean));
   const names = [...new Set(hs.map(sectionOf))], sec = $("filter-section");
   sec.hidden = ui.only.section === null && (names.length < 2 || hs.length < 10); // 改得不多时，从头看就行
-  const options = ["全部章节", ...names.map((s) => `${sectionName(s)}（${hs.filter((h) => sectionOf(h) === s && !isKept(h)).length}）`)];
+  const options = ["全部章节", ...names.map((s) => `${sectionName(s)}（${hs.filter((h) => sectionOf(h) === s && isOpen(h)).length}）`)];
   if (document.activeElement !== sec) {
     sec.replaceChildren(...options.map((text, i) => el("option", { value: i ? names[i - 1] : "*", text })));
     sec.value = ui.only.section ?? "*";
   }
   $("hide-kept").checked = store.get("hideKept", false);
   $("hide-kept").parentElement.hidden = !hs.some(isKept);
-  const n = hs.filter((h) => matches(h) && !isKept(h)).length, left = pendingHunks().length;
-  $("change-progress").textContent = !left ? "都已保留" : filtered() ? `${n} / ${left} 处待确认` : `${left} 处待确认`;
+  const n = hs.filter((h) => matches(h) && isOpen(h)).length, left = pendingHunks().length;
+  $("change-progress").textContent = !left ? (hs.every(isKept) ? "都已保留" : "都看完了") : filtered() ? `${n} / ${left} 处待确认` : `${left} 处待确认`;
   $("btn-keep-all").hidden = $("btn-revert-all").hidden = !n;
   $("btn-keep-all").textContent = filtered() ? `保留这 ${n} 处` : "全部保留";
   $("btn-revert-all").textContent = filtered() ? "撤回这些" : "全部撤回";
 }
 
 /** 改动源码后重新编译；保持对比对象不变，方便接着看其余修改。 */
-async function changeSource(path, body, msg) {
+let saving = Promise.resolve();
+async function changeSource(path, body, msg, { undo = path !== "/api/undo", done = null } = {}) {
   ui.base = ui.cmp?.data?.base.sha || ui.base;
-  await api(path, body);
-  toast(msg, { undo: path !== "/api/undo" });
   hideChangePop();
+  const root = ui.projectRoot, mine = saving = saving.catch(() => {}).then(() => api(path, typeof body === "function" ? body() : body)); // 一次一次地写，后一次接着前一次的结果改
+  await mine;
+  if (root !== ui.projectRoot) return;
+  ui.edits++;
+  done?.();
+  toast(msg, { undo });
+  if (ui.building) ui.building.again = true; // 正在编译的可能没赶上这次：编完再编一遍
   await build();
 }
 
+/** 撤回这几处，马上去看下一处。不用等编译，可以接着撤回别的。 */
 async function revert(ids) {
-  if (hunks().some((h) => ids.includes(h.id) && isGoing(h))) return; // 正在撤回，又按了一次
-  ui.going = { cmp: cmpId(), ids: new Set(ids) };
-  redraw(ids);
-  try {
-    await changeSource("/api/revert", { build: ui.cmp.data.build_id, base: ui.cmp.data.base.sha, hunks: ids },
-      ids.length === 1 ? "已撤回这处修改" : `已撤回 ${ids.length} 处修改`);
-  } catch (e) {
-    ui.going = null; // 没撤成：颜色还给它
-    redraw(ids);
-    fail(e);
-  }
+  const hs = hunks().filter((h) => ids.includes(h.id) && !isGoing(h)), one = hs.length === 1 && hs[0], job = { edit: Infinity, off: false }, earlier = [...ui.going];
+  if (!hs.length) return; // 正在撤回，又按了一次
+  const next = one && after(one, { hunks: hs, comments: [] }), at = ui.at === "note" || !listShown();
+  const giveBack = () => { // 没撤成，或撤销了：颜色还给它，回到这一处
+    job.off = true;
+    for (const [id, of] of ui.going) if (of === job) ui.going.delete(id);
+    const h = one && sameHunks([one], hunks()).get(one);
+    if (!h) return redraw();
+    redraw([h.id]);
+    select(h.id, { note: at });
+  };
+  if (!one || ui.active === one.id) letGo();
+  for (const h of hs) ui.going.set(h.id, job);
+  const { build_id, base } = ui.cmp.data;
+  const saved = changeSource("/api/revert", () => ({ build: build_id, base: base.sha, hunks: hs.map((h) => h.id), done: earlier.filter(([, of]) => !of.off).map(([id]) => id) }),
+    one ? "已撤回这处修改" : `已撤回 ${hs.length} 处修改`, {
+      done: () => { job.edit = ui.edits; },
+      undo: () => changeSource("/api/undo", {}, "已撤销", { done: () => {
+        if (one) { letGo(); ui.back = one; }
+        giveBack();
+      } }).catch(fail),
+    });
+  if (next) {
+    hush(() => redraw(hs.map((h) => h.id)));
+    look(next);
+  } else redraw(hs.map((h) => h.id));
+  try { await saved; } catch (e) { giveBack(); fail(e); }
 }
 
 async function revertAll() {
@@ -2497,9 +2542,12 @@ function renderLists() {
   if (ui.composing) { ui.listsStale = true; return; }
   const refocus = focusMark();
   const tops = ["comment-list", "change-list"].map((id) => { slide($(id)); return [id, $(id).scrollTop]; });
+  const now = () => (ui.renumbered && ui.active ? $("change-list").querySelector(`.item[data-id="${ui.active}"]`) : null), at = now()?.getBoundingClientRect().top;
   renderCommentList();
   renderChangeList();
   for (const [id, top] of tops) $(id).scrollTop = top;
+  if (at !== undefined && now()) $("change-list").scrollTop += now().getBoundingClientRect().top - at; // 上面少了几处，正在看的这张不动
+  ui.renumbered = false;
   refocus();
   refreshPop();
 }
@@ -2523,8 +2571,8 @@ const sortedHunks = () => inOrder(hunks());
 /** 右侧开着时走列表里的；收起时，页面上标出的批注和修改一起走。 */
 function walk() {
   const cs = ui.reviewOnly && !sideHidden() ? reviews() : inOrder(visibleComments());
-  if (sideHidden() && ui.margins) return inOrder([...(showNotes() ? cs : []), ...listedHunks()]);
-  return $("panel-changes").hidden ? cs : listedHunks();
+  if (sideHidden() && ui.margins) return inOrder([...(showNotes() ? cs : []), ...listedHunks().filter((h) => !isGoing(h))]);
+  return $("panel-changes").hidden ? cs : listedHunks().filter((h) => !isGoing(h));
 }
 
 const look = (x, note = !listShown()) => { hideChangePop(); select(x.id, { scrollDoc: true, scrollList: true, note }); };
@@ -2564,7 +2612,7 @@ function letGo(at = null) {
 /** 处理完一处接着看哪一处：次序和 J 一样，只看还等作者定的，跳过刚才连带处理掉的。 */
 function after(x, { hunks: hs, comments: cs }) {
   const xs = [walk(), inOrder(isHunk(x) ? hunks() : comments())].find((l) => l.includes(x)) || [], i = xs.indexOf(x);
-  return [...xs.slice(i + 1), ...xs.slice(0, i)].find((y) => (isHunk(y) ? !isKept(y) && !hs.includes(y) : handled(y) && !cs.includes(y)));
+  return [...xs.slice(i + 1), ...xs.slice(0, i)].find((y) => (isHunk(y) ? isOpen(y) && !hs.includes(y) : handled(y) && !cs.includes(y)));
 }
 
 function listItem(cls, id, onselect, ...children) {
@@ -3876,7 +3924,7 @@ function resetForProject(project) {
   if (ui.building) buildDone(); // 原来那份还在后台编译，编完存在它自己那里
   setPaper(project?.root || null);
   ui.resume = project ? store.get(`at:${project.root}`) : null; // 上次读到哪里
-  Object.assign(ui, { projectRoot: project?.root || null, cmp: null, base: null, docKey: null, pagesKey: null, view: null, viewPos: null, rev: null, loaded: null, active: null, only: { kind: null, section: null }, editing: null, responding: null, placing: null, reviewOnly: false, commenting: null, deferred: false, autoTries: 0, autoBuilt: null, twoColumn: false,
+  Object.assign(ui, { projectRoot: project?.root || null, cmp: null, going: new Map(), back: null, pop: null, base: null, docKey: null, pagesKey: null, view: null, viewPos: null, rev: null, loaded: null, active: null, only: { kind: null, section: null }, editing: null, responding: null, placing: null, reviewOnly: false, commenting: null, deferred: false, autoTries: 0, autoBuilt: null, twoColumn: false,
     kept: new Set(project ? store.get(`kept:${project.root}`, []) : []) });
   ui.drafts.clear();
   $("general-body").value = $("rvd-text").value = "";
@@ -4236,7 +4284,7 @@ async function saveConfig() {
   try {
     const extra = [...$("extra-list").querySelectorAll("input:checked")].map((x) => x.value);
     await api("/api/projects/config", { main: $("main-select").value, engine: $("engine-select").value, extra_paths: extra });
-    ui.cmp = null;
+    useCompare(null);
     $("settings-dialog").close();
     await refresh(true);
     await build();
@@ -4253,9 +4301,10 @@ async function trustRc() {
 }
 
 // ---------- 编译和进度 ----------
-function build() {
+/** redo：上一次编译途中源码又改了，接着再编一遍。 */
+function build(redo = false) {
   if (ui.building) return ui.building.promise;
-  const mine = ui.building = { start: Date.now(), promise: null };
+  const mine = ui.building = { start: Date.now(), promise: null, again: false, redo, edits: ui.edits, from: ui.state?.shown_build?.id };
   $("btn-build").disabled = true;
   $("btn-build").classList.add("busy");
   tick();
@@ -4266,9 +4315,16 @@ function build() {
     } catch (e) {
       if (e.code !== "build_running" && ui.building === mine) { ui.autoTries = 2; fail(e); }
     } finally {
-      if (ui.building === mine) buildDone();
+      if (ui.building === mine) {
+        buildDone();
+        if (mine.again) build(true);
+      }
     }
     await refresh(true);
+    if (ui.cmp?.data?.build_id === mine.from) return; // 没编成：页面上还是原来那一版
+    const over = [...ui.going].filter(([, job]) => job.edit <= mine.edits).map(([id]) => id); // 已经算进这一版却还在：别处又改了回来
+    for (const id of over) ui.going.delete(id);
+    if (over.length) redraw(over);
   })();
   return mine.promise;
 }
@@ -4447,7 +4503,7 @@ function onKey(ev) {
   const run = {
     j: () => stepOn(1), k: () => stepOn(-1), c: () => h && startComment(h),
     a: () => (h ? keep(h) : c && handled(c) && closeComment(c, true).catch(fail)),
-    r: () => (h ? !ev.repeat && !aiRunning() && !ui.building && revert([h.id]) : c && focusReply(c)),
+    r: () => (h ? !ev.repeat && !aiRunning() && !isGoing(h) && revert([h.id]) : c && focusReply(c)),
     e: () => c && !["in_progress", "resolved"].includes(c.status) && startEdit(c),
     delete: () => c && !ev.repeat && c.status !== "in_progress" && removeComment(c).catch(fail),
     g: openGeneral, p: () => togglePapers(), "+": () => zoom(1), "=": () => zoom(1), "-": () => zoom(-1), 0: () => zoom(0),

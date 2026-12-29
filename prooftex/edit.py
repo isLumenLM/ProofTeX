@@ -89,11 +89,16 @@ def undo(p) -> dict:
     return {"files": [r["file"] for r in rec]}
 
 
-def revert(p, build_id: int, base: str, ids: list[str] | None = None) -> dict:
-    """撤回选中的修改（省略 ids 为全部）：把这几处恢复成对比版本的内容，其余不动。"""
+def revert(p, build_id: int, base: str, ids: list[str] | None = None, done: list[str] | None = None) -> dict:
+    """撤回选中的修改（省略 ids 为全部）：把这几处恢复成对比版本的内容，其余不动。
+
+    done：同一次编译里已经撤回、还没重新编译的几处。接着撤回同一行或相邻行时，据此知道那里现在是什么样。
+    """
     b = versions._build(p, build_id)
     built = versions.build_sources(p, b)
-    hunks = [h for h in versions.compare(p, build_id, base)["hunks"] if ids is None or h["id"] in ids]
+    found = versions.compare(p, build_id, base)["hunks"]
+    hunks = [h for h in found if ids is None or h["id"] in ids]
+    before = [h for h in found if h["id"] in (done or []) and h not in hunks]
     if not hunks or (ids is not None and len(hunks) != len(set(ids))):
         raise ProofTeXError("hunk_not_found", "这处修改已经不存在，请刷新页面")
     changes: dict[str, bytes | None] = {}
@@ -115,6 +120,10 @@ def revert(p, build_id: int, base: str, ids: list[str] | None = None) -> dict:
             continue
         src, cur = _decode(built[rel], rel), _decode(disk, rel)
         edits = vcs.restore_edits(src, hs)
+        if prior := [h for h in before if h["file"] == rel]:
+            both = patch.apply_edits(src, src, vcs.restore_edits(src, prior + hs))
+            src = patch.apply_edits(src, src, vcs.restore_edits(src, prior))
+            edits = patch.line_edits(src, both)
         try:
             out = patch.apply_edits(src, cur, edits)
         except patch.Conflict:

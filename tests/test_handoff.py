@@ -158,6 +158,27 @@ class EditTest(AgentCase):
         self.assertEqual(cm.exception.code, "conflict")
         self.assertEqual(self.src(), now)
 
+    def test_revert_next_one_before_rebuilding(self):
+        """不等编译，接着撤回同一行和相邻行上的另一处。"""
+        para = "We use large sets in the first study of this kind, and the second study keeps the small models.\nThe second line follows it here.\n"
+        self.t.edit(METHOD, lambda s: s.rstrip("\n") + "\n\n" + para)
+        base = versions.commit(self.p, "加一段")["sha"]
+        now = para.replace("large", "big").replace("small", "tiny").replace("follows it", "comes after it")
+        self.t.edit(METHOD, lambda s: s.replace(para, now))
+        self.p.build()
+        b = self.p.latest_build()["id"]
+        ids = [h["id"] for h in versions.compare(self.p, b, base)["hunks"]]
+        self.assertEqual(len(ids), 3)
+        edit.revert(self.p, b, base, ids[:1])
+        with self.assertRaises(ProofTeXError):  # 不说明前面撤回过什么，就分不清是不是别人改的
+            edit.revert(self.p, b, base, ids[1:2])
+        edit.revert(self.p, b, base, ids[1:2], ids[:1])
+        self.assertIn("We use large sets in the first study of this kind, and the second study keeps the small models.", self.src())
+        self.assertIn("comes after it", self.src())
+        edit.revert(self.p, b, base, ids[2:], ids[:2])
+        self.assertIn(para, self.src())
+        self.assertEqual(vcs.dirty_files(self.p.root, "build"), [])
+
     def test_revert_keeps_crlf(self):
         f = self.t.root / METHOD
         b, hs = self.after_ai()

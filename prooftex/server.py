@@ -403,7 +403,7 @@ class Handler(BaseHTTPRequestHandler):
             b = self._body()
             handoff.require_idle(p, "修改源码")
             if path == "/api/revert":
-                res = edit.revert(p, int(b["build"]), str(b["base"]), _ids(b.get("hunks")))
+                res = edit.revert(p, int(b["build"]), str(b["base"]), _ids(b.get("hunks")), _ids(b.get("done")))
             elif path == "/api/undo":
                 res = edit.undo(p)
             else:

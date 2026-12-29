@@ -78,6 +78,13 @@ def apply_edits(source: str, target: str, edits: list[tuple[int, int, str, str]]
     return "".join(out)
 
 
+def line_edits(old: str, new: str) -> list[tuple[int, int, str, str]]:
+    """把 old 变成 new 的行编辑，格式同 apply_edits。"""
+    a, b = lines(old), lines(new)
+    return [(i1, i2, "".join(a[i1:i2]), "".join(b[j1:j2]))
+            for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes() if tag != "equal"]
+
+
 # ---------- 引用完整性 ----------
 _LABEL = re.compile(r"\\label\s*\{([^}]*)\}")
 _REF = re.compile(r"\\(?:ref|eqref|autoref|cref|Cref|pageref|nameref)\s*\{([^}]*)\}")

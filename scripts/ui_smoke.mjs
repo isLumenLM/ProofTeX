@@ -714,11 +714,11 @@ async function part1() {
   await cdp.click("#chg-pop .revert");
   check(await cdp.waitFor(`document.querySelector("#change-list .item.going") && document.querySelector("#pages .settled")`, 2000, "撤回中").catch(() => false), "按下撤回，页面和列表上那一处马上淡下来");
   await cdp.waitFor(`document.body.dataset.build === "3" && document.getElementById("change-count").textContent === "1"`, 60000, "撤回后重新编译");
-  check(await cdp.eval(`!document.querySelector("#change-list .item.going")`), "撤回后留下的那一处不受影响");
+  check(await cdp.eval(`!document.querySelector("#change-list .item.going") && document.querySelector("#change-list .item.active")?.textContent.includes("79.9")`), "撤回后选中留下的那一处，它不受影响");
   check(src().includes("all three") && src().includes("79.9"), "只撤回选中的一处，另一处保留");
   await cdp.click("#toast-undo");
   await cdp.waitFor(`document.body.dataset.build === "4" && document.getElementById("change-count").textContent === "2"`, 60000, "撤销撤回");
-  check(!src().includes("all three"), "撤回可以撤销");
+  check(!src().includes("all three") && await cdp.waitFor(`document.querySelector("#change-list .item.active .diff")?.textContent.includes("both")`, 3000, "回到那处").catch(() => false), "撤回可以撤销，撤销后回到那一处");
 
   const why = await cdp.eval(`[...document.querySelectorAll("#change-list .item")].map((x) => [x.querySelector(".diff").textContent.includes("both"), x.querySelector(".why")?.textContent || ""])`);
   check(why.some(([b, t]) => b && t.includes("表格里只有两个数据集")) && why.every(([b, t]) => b || !t), "修改卡片写明是按哪条批注改的，无关的修改不写", why);
@@ -863,6 +863,33 @@ async function part1() {
   check(fin.ok && fin.version, "外部 AI 用 finish 编译并交回新版本", fin.error);
   await cdp.waitFor(`document.getElementById("tab-changes").classList.contains("on") && document.querySelector("#change-list .item.active")?.textContent.includes("Compact")`, 60000, "界面跳到外部 AI 的修改");
   check(true, "交回后界面自动更新并跳到修改处");
+
+  step("接连撤回几处，不等编译");
+  {
+    await cdp.click("#btn-versions");
+    await cdp.waitFor(`document.querySelectorAll("#ver-list .ver").length >= 5`, 8000, "版本列表");
+    await cdp.click("#ver-list li:last-child .ver");
+    await cdp.waitFor(`Number(document.getElementById("change-count").textContent) >= 3`, 10000, "与初始版本对比");
+    await sleep(2500);
+    const here = () => cdp.eval(`(() => { const a = document.querySelector("#change-list .item.active"); return a ? { id: a.dataset.id, text: a.querySelector(".diff").textContent, top: Math.round(a.getBoundingClientRect().top) } : null; })()`);
+    const sum = Number(await text("#change-count")), from = await cdp.eval(`document.body.dataset.build`);
+    await cdp.click("#change-list .item"); // 从第一处开始，后面的才会重新编号
+    await sleep(300);
+    const one = await here();
+    await cdp.key("r", "KeyR");
+    await cdp.waitFor(`document.querySelector("#change-list .item.active") && document.querySelector("#change-list .item.active").dataset.id !== "${one.id}"`, 2000, "下一处");
+    const two = await here();
+    await cdp.key("r", "KeyR");
+    await cdp.waitFor(`document.querySelectorAll("#change-list .item.going").length === 2`, 2000, "两处都淡下来");
+    check(await cdp.eval(`document.body.dataset.build`) === from && Number(await text("#change-count")) === sum - 2, "不等编译就能接着撤回下一处，待确认的数目马上减少", { one, two, sum });
+    await sleep(400);
+    const three = await here();
+    await cdp.waitFor(`Number(document.body.dataset.build) > ${from} && !document.querySelector("#change-list .item.going") && document.querySelectorAll("#change-list .item").length === ${sum - 2}`, 60000, "一起编译好");
+    await sleep(400);
+    const still = await here();
+    check(three && still?.text === three.text && (Math.abs(still.top - three.top) < 3 || await cdp.eval(`(() => { const l = document.getElementById("change-list"); return l.scrollHeight <= l.clientHeight; })()`)), "编译后修改重新编号，选中的还是原来那处；列表滚得动时位置不变", { three, still });
+    check(await cdp.eval(`![...document.querySelectorAll("#change-list .diff")].some((x) => ${JSON.stringify([one.text, two.text])}.includes(x.textContent))`), "接连撤回的几处都恢复了");
+  }
 
   noErrors();
 }
