@@ -403,8 +403,10 @@ def _split(old: str, new: str) -> list[tuple[int, int, int, int]]:
     """
     whole = [(0, len(old), 0, len(new))]
     a, b = _TOKEN.findall(old), _TOKEN.findall(new)
-    if not a or not b or len(a) * len(b) > 4_000_000:
+    if not a or not b:
         return whole
+    if len(a) * len(b) > 4_000_000:
+        return _by_line(old, new) or whole
     pa, pb = _line_offsets(a), _line_offsets(b)
     groups: list[list[int]] = []
     same = 0
@@ -421,10 +423,27 @@ def _split(old: str, new: str) -> list[tuple[int, int, int, int]]:
     if same < 0.35 * max(len(old), len(new)):
         return whole
     out = [(pa[g[0]], pa[g[1]], pb[g[2]], pb[g[3]]) for g in groups]
+    return out if _balanced(old, new, out) else whole
 
+
+def _balanced(old: str, new: str, parts) -> bool:
+    """每一处单独撤回时，括号、公式和环境都还配得上。"""
     def balance(t: str) -> tuple:
         return t.count("{") - t.count("}"), t.count("$") % 2, t.count("\\begin") - t.count("\\end")
-    return out if all(balance(old[x0:x1]) == balance(new[y0:y1]) for x0, x1, y0, y1 in out) else whole
+    return all(balance(old[x0:x1]) == balance(new[y0:y1]) for x0, x1, y0, y1 in parts)
+
+
+def _by_line(old: str, new: str) -> list[tuple[int, int, int, int]]:
+    """连着改了很多行、整段比太慢时：行数没变，就一行对一行地拆。对不上时返回空的。"""
+    a, b = old.splitlines(keepends=True), new.splitlines(keepends=True)
+    if len(a) != len(b) or len(a) < 2:
+        return []
+    out, x, y = [], 0, 0
+    for p, q in zip(a, b):
+        if p != q:
+            out += [(x + x0, x + x1, y + y0, y + y1) for x0, x1, y0, y1 in (_split(p, q) if p.strip() and q.strip() else [(0, len(p), 0, len(q))])]
+        x, y = x + len(p), y + len(q)
+    return out if _balanced(old, new, out) else []
 
 
 def _before(t: str) -> tuple[int, bool]:

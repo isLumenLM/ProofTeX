@@ -1523,7 +1523,7 @@ function drawComments(info) {
     else if (home !== info.num || (!spot && a.page !== home)) continue;
     const state = `${c.status === "resolved" ? " done" : handled(c) ? " handled" : ""}${ui.active === c.id ? " active" : ""}`;
     const wide = spot ? spot.rects : c.change ? a.rects.filter((r) => r[2] - r[0] >= 12) : [];
-    if (!away.length) info.exact.set(c.id, wide.length ? mergeLineRects(wide, 0.5, 60) : exactRects(info, a)); // 表格单元格间的零碎空白不标
+    if (!away.length) info.exact.set(c.id, wide.length ? mergeLineRects(wide, 0.5, 60, middle(info)) : exactRects(info, a)); // 表格单元格间的零碎空白不标
     const rects = info.exact.get(c.id), kind = a.kind === "region" ? " region" : rects.vague ? " vague" : "";
     for (const r of rects) info.overlay.append(box(`hl${kind}${state}`, r, { "data-id": c.id }));
     for (const part of rects.vague ? splitBlocks(mergeLineRects(rects, 0, 60)) : []) { // 说不准是哪几个字：在这一段旁边画一道
@@ -1545,15 +1545,15 @@ function drawChanges(info) {
       if (pos.page !== info.num || !pos.rects.length) continue;
       const wide = pos.rects.filter((r) => r[2] - r[0] >= 12), rects = wide.length ? wide : pos.rects; // 表格单元格间的零碎空白不标
       const act = ui.active === h.id ? " active" : "", kept = isKept(h) && !act;
-      for (const part of splitBlocks(mergeLineRects(rects, 0, 60))) { // 跨栏或带脚注的，每一块各画一条
+      for (const part of splitBlocks(mergeLineRects(rects, 0, 60, middle(info)))) { // 跨栏或带脚注的，每一块各画一条
         const y0 = Math.min(...part.map((r) => r[1])), y1 = Math.max(...part.map((r) => r[3]));
-        const x = Math.max(2, columnLeft(info, part) - 9);
+        const x = barLeft(info, columnLeft(info, part));
         info.bars.push({ h, rect: [x - 5, y0 - 1, x + 7, y1 + 1] });
         info.overlay.append(box(`chg-bar${act}${kept ? " kept" : ""}`, [x, y0 - 1, x + 2.5, y1 + 1], { "data-hid": h.id }));
       }
       if (kept || !showMarks()) continue;
       if (ui.view && !act) continue;
-      for (const r of mergeLineRects(rects, 0.5, 60)) info.overlay.append(box(`chg-line${act}`, [r[0] - 2, r[1] - 1, r[2] + 2, r[3] + 1], { "data-hid": h.id }));
+      for (const r of mergeLineRects(rects, 0.5, 60, middle(info))) info.overlay.append(box(`chg-line${act}`, [r[0] - 2, r[1] - 1, r[2] + 2, r[3] + 1], { "data-hid": h.id }));
       if (!ui.view) markWords(info, h, spansIn(info, rects));
     }
   }
@@ -1563,6 +1563,14 @@ const norm = (s) => s.replace(/\\[a-zA-Z]+\*?/g, " ").replace(/[{}$~%&\\^_]/g, "
 
 /** 落在这些矩形内的文字片段。同时看水平范围：双栏论文中同一高度还有另一栏的文字。 */
 const spansIn = (info, rects) => wordsOf(info).filter((w) => rects.some((q) => w.y1 > q[1] - 1 && w.y0 < q[3] + 1 && w.x1 > q[0] - 6 && w.x0 < q[2] + 6));
+
+const middle = (info) => (ui.twoColumn ? info.size[0] / 2 : 0);
+
+/** 竖线的左边：离文字 9 点；左边还有一栏时放在两栏空隙的正中，不贴着人家的行尾。 */
+function barLeft(info, left) {
+  const ends = wordsOf(info).filter((q) => q.x1 > left - 16 && q.x1 < left - 3).map((q) => q.x1);
+  return Math.max(2, ends.length ? (Math.max(...ends) + left) / 2 - 1.25 : left - 9);
+}
 
 /** 改动所在那几行文字的左边缘。改动常在行中间，竖线要画到栏的左侧，不能压在字上，也不能越到左边一栏。 */
 function columnLeft(info, rects) {
@@ -1673,7 +1681,7 @@ function fillNotes(info, seen = false) {
   if (!ui.margins) return;
   for (const c of pageComments()) {
     const r = info.exact.get(c.id)?.[0];
-    if (r && !info.away.has(c.id)) items.push({ id: c.id, on: ui.active === c.id, node: balloon(c), rect: r, y: c.anchor.kind === "region" ? r[1] + 6 : r[3], gap: 0 });
+    if (r && !info.away.has(c.id)) items.push({ id: c.id, on: ui.active === c.id, node: balloon(c), rect: r, gap: 0, get y() { return c.anchor.kind === "region" ? r[1] - 3 / info.scale : r[3]; } }); // 框选的：引线接着方框的上边走，从两行字之间过去
   }
   for (const n of info.trNotes || []) if (n.first) items.push({ id: n.id, tr: true, node: n.node(), rect: n.rects[0], y: n.y, gap: n.para ? 6 : 0 });
   for (const side of [left, margin]) {

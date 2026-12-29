@@ -134,6 +134,17 @@ class GitTest(_Env):
         log = vcs.log(root)
         self.assertEqual(vcs.change_counts(root, "build")[log[0]["sha"]], 2)  # 编译输出不算
 
+    def test_long_runs_of_changed_lines_are_split(self):
+        """AI 连着改了几十行，每行只动一个词：逐处列出，能单独撤回，不是一整段。"""
+        line = "Observation {} shows that the value stays stable when the trial is repeated under the same conditions, that no other setting has to be adjusted, and that the remaining error is small compared with the spread of the repeated measurements."
+        old = "\n".join(line.format(i) for i in range(60)) + "\n"
+        new = old.replace("remaining", "leftover")
+        hs = vcs._hunks("a.tex", old, new, 0)
+        self.assertEqual(len(hs), 60)
+        self.assertEqual({(new[h["span"][0]:h["span"][1]], h["restore"]) for h in hs}, {("leftover", "remaining")})
+        moved = new.replace("Observation 7 shows", "\\begin{quote} Observation 7 shows").replace("Observation 9 shows", "\\end{quote} Observation 9 shows")
+        self.assertEqual(len(vcs._hunks("a.tex", old, moved, 0)), 1)  # 拆开会撤掉半个环境：不拆
+
     def test_change_counts_match_the_list(self):
         """版本菜单里写的“改了几处”，和点开后列出的一样多。"""
         root = self.tmp / "p"

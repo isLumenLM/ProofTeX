@@ -27,6 +27,10 @@ test("框选过小时忽略", () => {
 });
 
 test("跨栏、带脚注的改动分块", () => {
+  const two = [0, 1, 2].flatMap((i) => [[68, 100 + i * 12, 302, 110 + i * 12], [312, 100 + i * 12, 546, 110 + i * 12]]); // 双栏，两栏同样高的几行都改了
+  assert.equal(splitBlocks(mergeLineRects(two, 0, 60)).length, 1);
+  assert.equal(splitBlocks(mergeLineRects(two, 0, 60, 306)).length, 2);
+  assert.equal(mergeLineRects([[80, 10, 120, 20], [200, 10, 240, 20], [330, 10, 380, 20]], 0, 100, 306).length, 1); // 跨栏的表格
   const n = (rects) => splitBlocks(rects).map((b) => b.length);
   assert.deepEqual(n([[72, 100, 300, 110], [72, 112, 300, 122]]), [2]); // 同一段的两行
   assert.deepEqual(n([[72, 640, 300, 650], [311, 80, 539, 90], [311, 92, 539, 102]]), [2, 1]); // 左栏底到右栏顶

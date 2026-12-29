@@ -19,8 +19,9 @@ export function pdfRectToCss([x0, y0, x1, y1]) {
 }
 
 /** 把文本层产生的大量小矩形按行合并：垂直方向重叠超过较矮者一半的视为同一行。
- *  maxGap：水平间隔超过它时不合并（例如双栏）。 */
-export function mergeLineRects(rects, minSize = 0.5, maxGap = Infinity) {
+ *  maxGap：水平间隔超过它时不合并（例如双栏）。mid：双栏稿的页面中线，同一高度上左右两栏的文字不合并；跨栏的表格仍算一行。 */
+export function mergeLineRects(rects, minSize = 0.5, maxGap = Infinity, mid = 0) {
+  const apart = (a, b) => a[2] <= mid + 2 && b[0] >= mid - 2 && b[0] < mid + 16;
   const items = rects
     .filter(([x0, y0, x1, y1]) => x1 - x0 >= minSize && y1 - y0 >= minSize)
     .map((r) => [...r])
@@ -29,7 +30,7 @@ export function mergeLineRects(rects, minSize = 0.5, maxGap = Infinity) {
   for (const r of items) {
     const line = lines.find((l) => {
       const overlap = Math.min(l[3], r[3]) - Math.max(l[1], r[1]);
-      return overlap > 0.5 * Math.min(l[3] - l[1], r[3] - r[1]) && Math.max(l[0], r[0]) - Math.min(l[2], r[2]) <= maxGap;
+      return overlap > 0.5 * Math.min(l[3] - l[1], r[3] - r[1]) && Math.max(l[0], r[0]) - Math.min(l[2], r[2]) <= maxGap && !(mid && (apart(l, r) || apart(r, l)));
     });
     if (line) {
       line[0] = Math.min(line[0], r[0]);

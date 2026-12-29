@@ -1444,6 +1444,14 @@ async function part3() {
     const sides = await cdp.eval(`[...document.querySelectorAll(".leader.tnote")].every((l) => { const p = (${LEAD})(l).map(([x]) => x), left = !!document.querySelector('.margin.left [data-id="' + l.dataset.id + '"]'); return left === p[2] < p[0]; })`);
     check(two.n > 2 && two.bad.length === 0 && sides, "双栏稿：左栏的译文放左页边，右栏的放右页边，引线都连到原文", { two, sides });
     await cdp.shot("24d-two-columns");
+    fs.writeFileSync(path.join(PAPER, "sections", "intro.tex"), fs.readFileSync(path.join(PAPER, "sections", "intro.tex"), "utf-8").replace(/remaining error/g, "leftover error"));
+    await cdp.eval(`document.querySelector('.page[data-page="2"]').scrollIntoView()`);
+    await cdp.waitFor(`document.querySelectorAll("#pages .chg-bar").length > 4`, 60000, "双栏稿的修改竖线");
+    await cdp.waitFor(`document.body.dataset.view !== "" && !document.getElementById("btn-marks").classList.contains("busy") && document.getElementById("change-count").textContent > 20`, 60000, "双栏稿的修订");
+    await sleep(1500);
+    await cdp.shot("24f-two-bars");
+    const touch = await cdp.eval(`(() => { const ws = [...document.querySelectorAll(".textLayer span")].map((s) => s.getBoundingClientRect()).filter((r) => r.width > 3); return [...document.querySelectorAll("#pages .chg-bar")].map((b) => b.getBoundingClientRect()).flatMap((b) => [Math.min(99, ...ws.filter((r) => r.bottom > b.top + 2 && r.top < b.bottom - 2).map((r) => (r.right <= b.left + 1 ? b.left - r.right : r.left >= b.right - 1 ? r.left - b.right : -1)))].concat(ws.some((r) => r.right <= b.left + 1 && b.left - r.right < 20 && r.bottom > b.top + 2 && r.top < b.bottom - 2) ? "栏间" : [])).map((d) => (d === "栏间" ? d : Math.round(d * 10) / 10)); })()`);
+    check(touch.includes("栏间") && touch.every((d) => d === "栏间" || d >= 3), "双栏稿：修改的竖线两边都不贴着字", touch);
     await cdp.click("#btn-tr");
   } finally { mock.close(); }
   noErrors();
