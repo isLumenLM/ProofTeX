@@ -1,7 +1,7 @@
 // node --test tests/web/
 import assert from "node:assert/strict";
 import test from "node:test";
-import { clientRectToPdf, dragRect, joinBars, mergeLineRects, pdfRectToCss, splitBlocks, stackNotes } from "../../prooftex/web/geometry.js";
+import { clientRectToPdf, dragRect, inRows, joinBars, mergeLineRects, pdfRectToCss, splitBlocks, stackNotes } from "../../prooftex/web/geometry.js";
 
 test("屏幕坐标与 PDF 坐标互逆", () => {
   const page = { left: 100, top: 50 };
@@ -55,4 +55,11 @@ test("竖线：同一栏左边对齐，挨着的两行接成一根", () => {
   const cross = [[10, 0, 12, 40], [10, 5, 12, 15], [10, 42, 12, 50]]; // 长的一根包着短的：接在长的后面
   joinBars(cross);
   assert.deepEqual(cross, [[10, 0, 12, 41], [10, 5, 12, 15], [10, 41, 12, 50]]);
+});
+
+test("同一行上的几条便签先左后右，引线合成一根", () => {
+  const at = (id, x, y) => ({ id, y, rect: [x, y - 10, x + 50, y] });
+  const rows = inRows([at("b", 200, 99.5), at("c", 50, 112), at("a", 60, 102)]);
+  assert.deepEqual(rows.map((r) => r.id), ["a", "b", "c"]);
+  assert.deepEqual(rows.map((r) => r.low), [102, 102, undefined]);
 });

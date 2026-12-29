@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { FORMULA } from "../../prooftex/web/lines.js";
+import { FORMULA, groupLines } from "../../prooftex/web/lines.js";
 import { mentions, rank, rankBelow, startOn } from "../../prooftex/web/place.js";
 
 const line = (text, y, x0 = 50, x1 = 290) => ({ text, x0, x1, y0: y, y1: y + 10 });
@@ -42,4 +42,13 @@ test("从某个高度往下，接着读到的是哪一行", () => {
   assert.ok(rankBelow(PAGE, 65) < rank(PAGE, [50, 60, 290, 70]) && rankBelow(PAGE, 400) > rank(PAGE, [50, 72, 290, 82]));
   assert.ok(rankBelow(PAGE, 400) < rank(PAGE, [50, 700, 290, 710]));
   assert.ok(rankBelow(PAGE, 9999) > rank(PAGE, [310, 72, 550, 82]));
+});
+
+test("右栏最顶上的图表排在左栏之后，不跟着通栏的标题", () => {
+  const row = (text, y, x0, x1) => ({ x0, y0: y, x1, y1: y + 10, text });
+  const page = groupLines([row("A wide title across the page", 30, 100, 500), ...Array.from({ length: 12 }, (_, i) => row(`Left column text line ${i}`, 60 + i * 12, 50, 290)), ...Array.from({ length: 8 }, (_, i) => row(`Right column text line ${i}`, 108 + i * 12, 310, 550))], 600);
+  const table = rank(page, [310, 60, 550, 100]);
+  assert.ok(table > rank(page, [50, 192, 290, 202]), "左栏末行之后");
+  assert.ok(table < rank(page, [310, 108, 550, 118]), "右栏首行之前");
+  assert.ok(rank(page, [50, 200, 290, 260]) < rank(page, [310, 108, 550, 118]), "左栏最底下的图仍在右栏之前");
 });

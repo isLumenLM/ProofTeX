@@ -136,6 +136,12 @@ def _words(s: str) -> list[str]:
 def _finish(content: str, cs: int, ce: int, head: str, tail: str) -> tuple[int, int]:
     """选中的文字首尾若是公式、引用，对不上源码的字，范围会少一截：把它们补进来。
     head、tail 为选中文字里没有对上的开头和结尾。"""
+    for m in re.finditer(r"\\(?:begin|end)\s*\{[^}]*\}", content[max(0, cs - 60):ce + 60]):  # 环境的名字不是正文
+        a, b = max(0, cs - 60) + m.start(), max(0, cs - 60) + m.end()
+        if a < cs < b < ce:
+            cs = b
+        if cs < a < ce < b:
+            ce = a
     lo, hi = _paragraph(content, cs, ce)
     toks = _tokens(content[lo:hi], lo)
     for kind, a, b in toks:  # 起止点落在公式、引用中间：取整个
@@ -195,6 +201,10 @@ def _balance(content: str, cs: int, ce: int, lo: int, hi: int) -> tuple[int, int
         if not m:
             break
         ce += m.end()
+    while cs < ce and content[cs].isspace():  # 开头带上了换行，行号就会早一行
+        cs += 1
+    while ce > cs and content[ce - 1].isspace():
+        ce -= 1
     return cs, ce
 
 
@@ -287,15 +297,16 @@ def _find_similar(content: str, ws: int, we: int, norm: str, idx: list[int], sel
             out.append((*_finish(content, cs, ce, sel[:bl[0][1]], sel[sum(bl[-1][1:]):]), 0.9 * sum(b[2] for b in bl) / len(sel)))
     # 公式很多的句子：只比公式以外的单词，次序和大部分单词都一样才算
     want = [(m.group(), m.start(), m.end()) for m in re.finditer(r"[A-Za-zÀ-ÿ]{2,}\d*|[㐀-鿿]", sel)]
-    if len(want) >= 5:
+    if len(want) >= 5 or (len(want) >= 2 and not out):
         toks = [t for t in _tokens(content[ws:we], ws) if t[0] == "word"]
-        for bl in _similar_places([content[a:b] for _, a, b in toks], [w[0] for w in want], 1, 0.8, len(want) * 1.4 + 6):
+        for bl in _similar_places([content[a:b] for _, a, b in toks], [w[0] for w in want], 1, 0.6, len(want) * 1.4 + 6):
             cs, ce = toks[bl[0][0]][1], toks[sum(bl[-1][::2]) - 1][2]
             n = sum(b[2] for b in bl) / len(want)
             out.append((*_finish(content, cs, ce, sel[:want[bl[0][1]][1]], sel[want[sum(bl[-1][1:]) - 1][2]:]), 0.8 * n))
     said = re.sub(r"\s+", "", unicodedata.normalize("NFKC", sel))
     score = {p: round(difflib.SequenceMatcher(None, _visible(content[p[0]:p[1]]), said, autojunk=False).ratio(), 4) for p in out}
-    top = max(score.values(), default=0)
+    out = [p for p in out if p[2] >= 0.64 or score[p] >= 0.75]  # 对上的单词不多：连同公式一起看也要像
+    top = max((score[p] for p in out), default=0)
     best: list = []
     for p in sorted((p for p in out if score[p] == top), key=lambda p: -p[2]):
         if all(p[1] <= q[0] or p[0] >= q[1] for q in best):

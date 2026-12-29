@@ -37,6 +37,8 @@ export function restOnPage(part, there, own, dir) {
   const edge = (m, k) => k <= 0 || k >= m.length || m[k - 1][0] !== m[k][0]; // k 处是不是换行的地方
   const whole = allMatches(b.text, want);
   if (whole.length === 1 && want.length >= 8) return span(whole[0], want.length); // 这一段整个在相邻页上
+  const ends = !whole.length && !byEnds(a.text, want) && byEnds(b.text, want);
+  if (ends) return span(ends[0], ends[1] - ends[0]);
   for (let n = want.length - 1; n > 0; n--) { // n：留在批注所在页上的字数
     const [here, rest] = dir > 0 ? [want.slice(0, n), want.slice(n)] : [want.slice(-n), want.slice(0, -n)];
     if (!a.text.includes(here)) continue;
@@ -70,6 +72,27 @@ export function withGaps(text, want, most = 500) {
     if (found.length) return found[1]?.skipped === found[0].skipped ? null : [found[0].from, found[0].to];
   }
   return null;
+}
+
+/**
+ * 公式里的上下标、根号，从 PDF 取出来的先后每次排版可能不同，整句逐字对不上：认开头和结尾，中间用的字也要基本一样。
+ * text、want 都已去掉空白；返回 [开头, 结尾之后]，找不到、分不出是哪一处时为 null。
+ */
+export function byEnds(text, want) {
+  if (want.length < 24) return null;
+  const bag = (s) => { const m = new Map(); for (const c of s) m.set(c, (m.get(c) || 0) + 1); return m; };
+  const need = bag(want), off = (s) => { const h = bag(s); let d = 0; for (const c of new Set([...h.keys(), ...need.keys()])) d += Math.abs((h.get(c) || 0) - (need.get(c) || 0)); return d; };
+  const pick = (cut) => { for (let n = Math.min(20, want.length >> 1); n >= 8; n -= 4) { const k = allMatches(text, cut(n)); if (k.length) return k.map((x) => [x, n]); } return []; };
+  const found = [];
+  const tails = pick((n) => want.slice(-n));
+  for (const [a] of pick((n) => want.slice(0, n))) {
+    for (const [b, n] of tails) {
+      const long = b + n - a;
+      if (long > want.length * 0.85 && long < want.length * 1.15) found.push([a, b + n, off(text.slice(a, b + n))]);
+    }
+  }
+  found.sort((x, y) => x[2] - y[2]);
+  return !found.length || found[0][2] > want.length * 0.12 || found[1]?.[2] === found[0][2] ? null : found[0].slice(0, 2);
 }
 
 const MARKS = { "¯": "\u0304", "ˉ": "\u0304", "ˆ": "\u0302", "˜": "\u0303", "˙": "\u0307", "¨": "\u0308", "´": "\u0301", "`": "\u0300", "ˇ": "\u030c", "˘": "\u0306", "˚": "\u030a", "˝": "\u030b", "\u20d7": "\u20d7" };

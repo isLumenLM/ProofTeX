@@ -4,7 +4,7 @@
 // - AI：由作者在外部运行，通过命令行领取批注、改稿并交回（见 handoff.py）；状态显示在右侧顶部。
 // 批注和论文内容一律作为数据处理：只用 textContent 写入页面，不拼接 HTML。
 import * as pdfjsLib from "/static/vendor/pdfjs/pdf.min.mjs";
-import { clientRectToPdf, dragRect, joinBars, mergeLineRects, pdfRectToCss, splitBlocks, stackNotes } from "/static/geometry.js";
+import { clientRectToPdf, dragRect, inRows, joinBars, mergeLineRects, pdfRectToCss, splitBlocks, stackNotes } from "/static/geometry.js";
 import { CELL, changedIds, gist, legible, ownSentence, plainMath, plainTex, readableDiff, readablePair, scripts, share, wordDiff } from "/static/diff.js";
 import { FORMULA, findSentence, groupLines, linkLines, nearestBox, paragraphAt, raised, sentenceAt, twoColumns } from "/static/lines.js";
 import { changesFor, handledIds, sameChange, sameHunks } from "/static/link.js";
@@ -15,7 +15,7 @@ import { blocks, oneLine } from "/static/say.js";
 import * as find from "/static/find.js";
 import * as fulltext from "/static/fulltext.js";
 import { plainly } from "/static/texerrors.js";
-import { allMatches, restOnPage, squash, tidy, withGaps } from "/static/text.js";
+import { allMatches, byEnds, restOnPage, squash, tidy, withGaps } from "/static/text.js";
 import { $, TOKEN, api, ask, calm, el, expose, fail, fill, fmtSeconds, fmtTime, hideToast, icon, px, request, seal, setPaper, showStale, slide, store, toast, uid, undoLast, undoing, vanish } from "/static/util.js";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = "/static/vendor/pdfjs/pdf.worker.min.mjs";
@@ -1466,6 +1466,10 @@ function findRects(info, a) {
       while (lo < hi) { const m = (lo + hi + 1) >> 1; if (text.includes(want.slice(0, m))) lo = m; else hi = m - 1; }
       if (text.endsWith(want.slice(0, lo))) span = [text.length - lo, text.length];
     }
+    if (!span) {
+      const seen = rectsInLines(info, a, want);
+      if (seen) { rects.push(...seen); continue; }
+    }
     if (!span) return Object.assign([...a.rects], { vague: text.length > want.length * 1.6 }); // 找不到或有歧义：只知道在这几行里
     const r = document.createRange(), from = map[span[0]], to = map[span[1] - 1];
     r.setStart(nodes[from[0]], from[1]);
@@ -1477,6 +1481,18 @@ function findRects(info, a) {
   }
   const out = !rects.length ? a.rects : parts.length > 1 ? mergeLineRects(rects, 0.5, 30) : rects; // 中间隔着行内公式的连起来
   return a.note === "rewritten" && rects.length > 3 ? Object.assign([...out], { vague: true }) : out; // 原句改写了，只知道在这一段里：不把整段涂满
+}
+
+/** 按眼睛看到的先后，在 a 所在的几行里找 want：文字层里公式的各个部件先后常和看到的不同。 */
+function rectsInLines(info, a, want) {
+  const lines = linesOf(info).filter((l) => a.rects.some((r) => l.y1 > r[1] - 1 && l.y0 < r[3] + 1 && l.x1 > r[0] - 6 && l.x0 < r[2] + 6));
+  const { text, map } = squash(lines.map((l) => l.text), true), hits = allMatches(text, want);
+  const span = hits.length === 1 ? [hits[0], hits[0] + want.length] : hits.length ? null : byEnds(text, want);
+  if (!span) return null;
+  const part = new Map();
+  for (const [l, i] of map.slice(...span)) { const p = part.get(l); if (p) p[1] = i + 1; else part.set(l, [i, i + 1]); }
+  const out = [...part].map(([l, [from, to]]) => lineRect(info, lines[l], from, to)).filter(Boolean);
+  return out.length ? out : null;
 }
 
 /** 评论某处修改的批注，以及 AI 按批注改好的地方，标在那处修改上：{ 批注 id: { page, rects } }。源码行的位置在表格里会带上旁边的单元格。 */
@@ -1683,7 +1699,7 @@ function columnLeft(info, rects) {
     const gap = q.x1 < mid && x > mid ? 8 : 60;
     if (q.y1 > y0 + 1 && q.y0 < y1 - 1 && q.x0 < x && q.x1 > x - gap) x = q.x0;
   }
-  const beside = near.filter((q) => q.x0 < x && q.x0 > x - 24 && q.x1 > x + 24); // 段首缩进：与上下行对齐
+  const beside = linesOf(info).filter((q) => q.y1 > y0 - 14 && q.y0 < y1 + 14 && q.x0 < x && q.x0 > x - 24 && q.x1 > x + 24); // 段首缩进：与上下行对齐
   return Math.min(x, ...beside.map((q) => q.x0));
 }
 
@@ -1782,11 +1798,11 @@ function fillNotes(info, seen = false) {
   if (!ui.margins) return;
   for (const c of pageComments()) {
     const r = info.exact.get(c.id)?.[0];
-    if (r && !info.away.has(c.id)) items.push({ id: c.id, on: ui.active === c.id, node: balloon(c), rect: r, gap: 0, get y() { return c.anchor.kind === "region" ? r[1] - 3 / info.scale : r[3]; } }); // 框选的：引线接着方框的上边走，从两行字之间过去
+    if (r && !info.away.has(c.id)) items.push({ id: c.id, on: ui.active === c.id, node: balloon(c), rect: r, gap: 0, get y() { return this.low ?? (c.anchor.kind === "region" ? r[1] - 3 / info.scale : r[3]); } }); // 框选的：引线接着方框的上边走，从两行字之间过去
   }
   for (const n of info.trNotes || []) if (n.first) items.push({ id: n.id, tr: true, node: n.node(), rect: n.rects[0], y: n.y, gap: n.para ? 6 : 0 });
   for (const side of [left, margin]) {
-    const own = items.filter((it) => (side === left) === onLeft(info, it.rect)).sort((a, b) => a.y - b.y), was = noteAt.get(info.num);
+    const own = inRows(items.filter((it) => (side === left) === onLeft(info, it.rect))), was = noteAt.get(info.num);
     for (const it of own) {
       it.line = leader(it.id);
       const old = was?.get(it.id), hold = () => { if (!it.on) ui.held = { id: it.id, y: parseFloat(it.node.style.top) / info.scale }; };
@@ -1909,8 +1925,11 @@ function inView(info) {
  *  展开那一刻屏幕上是这一页的哪一段，记下来，之后滚动时它不会跟着跑。 */
 function openAt(info, it) {
   if (ui.sight?.id !== it.id || ui.sight.num !== info.num) {
-    ui.sight = { id: it.id, ...inView(info), y: ui.held?.id === it.id ? ui.held.y : null };
+    ui.sight = { id: it.id, ...inView(info), y: ui.held?.id === it.id ? ui.held.y : null, at: it.y };
     ui.held = null;
+  } else if (Math.abs(it.y - ui.sight.at) > 0.5) { // 重新编译后文字挪了地方：便签跟着挪同样多
+    const d = it.y - ui.sight.at;
+    Object.assign(ui.sight, { at: it.y, from: ui.sight.from + d, to: ui.sight.to + d, y: ui.sight.y === null ? null : ui.sight.y + d });
   }
   const { from, to } = ui.sight, s = info.scale, y = ui.sight.y === null ? it.y * s - 19 : ui.sight.y * s;
   return to < 0 || from > info.size[1] ? y : Math.max(from * s, Math.min(y, to * s - it.h)); // 这一页不在屏幕上时不管

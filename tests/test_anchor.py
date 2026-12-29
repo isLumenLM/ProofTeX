@@ -65,6 +65,17 @@ class FindSelectionTest(unittest.TestCase):
         self.assertEqual(self.pick(doc, "Speed:} the item"), "\\textbf{Speed:} the item")
         self.assertEqual(self.pick(doc, "two three."), "two} three.")  # 中间隔着别的字：不多取
 
+    def test_line_number_starts_at_the_words(self):
+        doc = "\\begin{proof}\nThe proof of this follows from the inequality above.\n\\end{proof}\n"
+        loc = anc.find_selection(doc, "Proof. The proof of this follows from the inequality", [2])
+        self.assertEqual((loc.line_start, doc[loc.char_start:loc.char_end]), (2, "The proof of this follows from the inequality"))
+
+    def test_short_selection_full_of_symbols(self):
+        doc = "The input $x_i \\in \\mathbb{R}^d$ of the model is drawn at random. The output $y_i \\in \\mathbb{R}$ of the model is fixed.\n"
+        self.assertEqual(self.pick(doc, "xi ∈ Rd of the model is"), "$x_i \\in \\mathbb{R}^d$ of the model is")
+        self.assertEqual(self.pick(doc, "i ∈ Rd of the model"), "$x_i \\in \\mathbb{R}^d$ of the model")
+        self.assertEqual(anc.find_selection(doc, "of a very", [1]).status, "needs_confirm")
+
     def test_footnote_inside_a_sentence(self):
         doc = "First one here. Second, this shows that wider layers help\\footnote{The note explains why this is so. A second one {follows} in it.} in practice. Third.\n"
         self.assertEqual(self.pick(doc, "Second, this shows that wider layers help1 in practice."), doc[doc.index("Second,"):doc.index(" Third")])

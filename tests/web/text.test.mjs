@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { mergeLineRects } from "../../prooftex/web/geometry.js";
-import { allMatches, restOnPage, squash, tidy, withGaps } from "../../prooftex/web/text.js";
+import { allMatches, byEnds, restOnPage, squash, tidy, withGaps } from "../../prooftex/web/text.js";
 
 test("查找忽略空白、换行和大小写，并能对应回原文位置", () => {
   const { text, map } = squash(["The Loss ", "is\n de", "fined"]);
@@ -54,4 +54,13 @@ test("句子跨页：取出落在相邻页上的部分", () => {
 test("断开处不在行末、行首时不标，免得标到别处相同的字", () => {
   assert.deepEqual(restOnPage("The gap is small.", ["The gap is wide."], ["It is small."], 1), []);
   assert.deepEqual(restOnPage("Before the break and the", ["Before the break"], ["we say and the rest"], 1), []);
+});
+
+test("公式部件的先后变了：凭开头、结尾和用到的字认出整句", () => {
+  const S = (t) => t.replace(/\s/g, "").toLowerCase();
+  const text = S("The first case is easy. When t in R and jSt = 1 hold in one, the bound logx/n is tight. When t in R and jSt = 1 hold in two, the bound logx/n is tight. Done.");
+  const hit = byEnds(text, S("When t in R and Sjt = 1 hold in two, the bound log/xn is tight."));
+  assert.equal(text.slice(...hit), S("When t in R and jSt = 1 hold in two, the bound logx/n is tight."));
+  assert.equal(byEnds(text, S("When t in R and Sjt = 1 hold in ten, the bound of the other paper is loose.")), null);
+  assert.equal(byEnds(text, S("too short")), null);
 });

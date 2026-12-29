@@ -81,6 +81,24 @@ export function dragRect(a, b, minSize = 4) {
   return r[2] - r[0] < minSize || r[3] - r[1] < minSize ? null : r.map((v) => Math.round(v * 100) / 100);
 }
 
+/** 页边的便签从上到下的次序：[{ y, rect }]。落在同一行字上的先左后右，并且共用一个高度 low，几根引线合成一根。
+ *  中文、英文、公式的字框高低不一，差半行以内都算同一行。 */
+export function inRows(items, near = 5) {
+  const out = [];
+  for (const it of [...items].sort((a, b) => a.y - b.y)) {
+    const row = out.at(-1);
+    if (row && it.y - row[0].y < near) row.push(it);
+    else out.push([it]);
+  }
+  for (const row of out) {
+    if (row.length === 1) continue;
+    const low = Math.max(...row.map((it) => it.y));
+    for (const it of row) it.low = low;
+    row.sort((a, b) => a.rect[0] - b.rect[0]);
+  }
+  return out.flat();
+}
+
 /** 页边便签竖着怎么排：各自尽量靠近想要的高度 wants，互不重叠；挤在一起的几张上下均摊，不会越往下偏得越远。
  *  pin 那一张固定在想要的高度；放得下时整列不超出 limit。返回各张的 top。 */
 export function stackNotes(wants, heights, { gap = 8, pin = -1, limit = Infinity } = {}) {
