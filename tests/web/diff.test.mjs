@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { changedIds, plainMath, plainTex, readableDiff, readablePair, sameRefs, scripts, share, tokenize, wordDiff } from "../../prooftex/web/diff.js";
+import { changedIds, ownSentence, plainMath, plainTex, readableDiff, readablePair, sameRefs, scripts, share, tokenize, wordDiff } from "../../prooftex/web/diff.js";
 
 /** 上下标写成 ^{} 和 _{}，好比对。 */
 const seen = (s) => scripts(s).map((x) => (x.at ? `${x.at === "sup" ? "^" : "_"}{${x.text}}` : x.text)).join("");
@@ -102,4 +102,17 @@ test("通用序列差异：公式等整体单元按键比较", async () => {
   const b = [{ k: "loss" }, { k: "$y$" }, { k: "small" }];
   const d = diffSeq(a, b, (t) => t.k).map((p) => `${p.op}:${p.item.k}`);
   assert.deepEqual(d, ["eq:loss", "del:$x$", "ins:$y$", "eq:small"]);
+});
+
+test("修改只带它所在的那句话", () => {
+  const show = (a, b, cut) => {
+    const r = ownSentence(readableDiff(...readablePair(a, b, { cut: cut[0] })), cut);
+    return (r.cut[0] ? "…" : "") + r.parts.map((p) => ({ eq: p.text, del: `[-${p.text}-]`, ins: `{+${p.text}+}` })[p.op]).join("") + (r.cut[1] ? "…" : "");
+  };
+  assert.equal(show("clear.\nMost use a single seed. As a result, the differences may", "clear.\nMost use a single seed. The differences may", [true, true]), "[-As a result, the-]{+The+} differences may…"); // 上一句的尾巴不要
+  assert.equal(show("by Doe et al. Smith (Fig. 3), we get 3.7 points. Then we", "by Doe et al. Smith (Fig. 3), we get 3.9 points. Then we", [true, true]), "…by Doe et al. Smith (Fig. 3), we get [-3.7-]{+3.9+} points."); // 缩写的点不是句尾
+  assert.equal(show("前一句。这一句提高了 3.7 个点。后一句也", "前一句。这一句提高了 3.9 个点。后一句也", [true, true]), "这一句提高了 [-3.7-]{+3.9+} 个点。");
+  assert.equal(show("First one. Third one goes on", "First one. Second one. Third one goes on", [true, true]), "{+Second one. +}"); // 整句加上的，不带别的话
+  assert.equal(show("\\item We release a\ngenerator.\n\\item We measure", "\\item We release a big\ngenerator.\n\\item We measure", [false, true]), "• We release a {+big +}generator."); // 源码里的换行不带进来
+  assert.equal(show("a & 1 \\\\\nb & 2 \\\\", "a & 1 \\\\\nb & 3 \\\\", [false, false]), "a \u241f 1 \nb \u241f [-2-]{+3+} "); // 表格照原样
 });

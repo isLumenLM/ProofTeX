@@ -5,7 +5,7 @@
 // 批注和论文内容一律作为数据处理：只用 textContent 写入页面，不拼接 HTML。
 import * as pdfjsLib from "/static/vendor/pdfjs/pdf.min.mjs";
 import { clientRectToPdf, dragRect, mergeLineRects, pdfRectToCss, splitBlocks, stackNotes } from "/static/geometry.js";
-import { CELL, changedIds, gist, legible, plainMath, plainTex, readableDiff, readablePair, scripts, share, wordDiff } from "/static/diff.js";
+import { CELL, changedIds, gist, legible, ownSentence, plainMath, plainTex, readableDiff, readablePair, scripts, share, wordDiff } from "/static/diff.js";
 import { FORMULA, findSentence, groupLines, linkLines, nearestBox, paragraphAt, raised, sentenceAt, twoColumns } from "/static/lines.js";
 import { changesFor, handledIds } from "/static/link.js";
 import { destPoint, excerpt, linkAreas } from "/static/links.js";
@@ -142,16 +142,17 @@ const AT_ONCE = 300; // 刚打开稿件时，只等这么久：以前排好过�
 const rich = (text) => text.split(CELL).flatMap((t, i) => [...(i ? [el("i", { class: "cell" })] : []), ...scripts(t).map((x) => (x.at ? el(x.at, { text: x.text }) : x.text))]);
 
 function diffNode(h) {
-  const box = el("div", { class: "diff" }), parts = readableDiff(...readablePair(h.old_text || "", h.new_text || "", { file: h.file, cut: h.cut?.[0] }));
+  const box = el("div", { class: "diff" }), { parts, cut } = ownSentence(readableDiff(...readablePair(h.old_text || "", h.new_text || "", { file: h.file, cut: h.cut?.[0] })), h.cut);
   while (parts.length && !parts[0].text.trim()) parts.shift(); // 首尾的空行不占地方
   while (parts.length && !parts.at(-1).text.trim()) parts.pop();
-  if (parts.every((x) => x.op === "eq")) return el("div", { class: "diff muted", text: "只改了空行或空格" });
-  parts[0] = { ...parts[0], text: parts[0].text.replace(h.cut?.[0] ? /^\s+/ : /^\s*\n/, "") };
+  const bare = (s) => (s || "").replace(/\s+/g, " ").trim();
+  if (parts.every((x) => x.op === "eq") || bare(h.old_text) === bare(h.new_text)) return el("div", { class: "diff muted", text: "只改了空行或空格" });
+  parts[0] = { ...parts[0], text: parts[0].text.replace(h.cut?.[0] || cut[0] ? /^\s+/ : /^\s*\n/, "") };
   parts.push({ ...parts.pop() });
   parts.at(-1).text = parts.at(-1).text.trimEnd();
   for (const part of parts) box.append(...(part.op === "eq" ? rich(part.text) : [el(part.op, {}, ...rich(part.text))]));
-  if (h.cut?.[0]) box.prepend("… ");
-  if (h.cut?.[1]) box.append(" …");
+  if (cut[0]) box.prepend(el("i", { class: "dots", text: "…" }));
+  if (cut[1]) box.append(el("i", { class: "dots", text: "…" })); // 和前面的词之间没有空格，不会单独折到下一行
   return box;
 }
 
@@ -166,7 +167,8 @@ window.addEventListener("blur", () => { pressed = false; });
 
 async function refresh(force = false) {
   const seq = ++ui.reqSeq;
-  const data = await api(`/api/state${viewQuery()}`);
+  const view = viewQuery(), data = await api(`/api/state${view}`);
+  if (view !== viewQuery()) return force ? refresh(true) : undefined; // 查询期间换了页面：里面的位置是旧页面上的
   if ((!force && pressed) || ui.inflight) return; // 正按着鼠标：此时重建按钮，这一下就点空了；下次轮询再更新
   if (seq < ui.appliedSeq) return; // 较早发出、较晚返回的状态（例如切换稿件前的）不能覆盖新的
   ui.appliedSeq = seq;
@@ -2147,8 +2149,7 @@ function renderFilter(hs) {
   $("filter-kinds").replaceChildren(...[chip(null, "全部", "列出全部修改"), ...HUNK_KINDS.map((k) => chip(...k))].filter(Boolean));
   const names = [...new Set(hs.map(sectionOf))], sec = $("filter-section");
   sec.hidden = ui.only.section === null && (names.length < 2 || hs.length < 10); // 改得不多时，从头看就行
-  const title = (s) => (s === ":other" ? "参考文献等其他文件" : s || "第一节之前");
-  const options = ["全部章节", ...names.map((s) => `${title(s)}（${hs.filter((h) => sectionOf(h) === s && !isKept(h)).length}）`)];
+  const options = ["全部章节", ...names.map((s) => `${sectionName(s)}（${hs.filter((h) => sectionOf(h) === s && !isKept(h)).length}）`)];
   if (document.activeElement !== sec) {
     sec.replaceChildren(...options.map((text, i) => el("option", { value: i ? names[i - 1] : "*", text })));
     sec.value = ui.only.section ?? "*";
@@ -2879,17 +2880,33 @@ function renderChangeList() {
   if (!hs.length) return say(el("strong", { text: "没有改动" }), "当前内容和所选版本一样。在顶部“对比”里可以换一个更早的版本。");
   const listed = listedHunks(), talk = changeComments(hs), why = changeReasons(hs);
   if (!listed.length) return say(el("strong", { text: "这里的修改都已保留" }), "取消“隐藏已保留”，或选“全部”，可以看到其他修改。");
-  fill(list, listed.map((h) => changeCard(h, why.get(h.id).filter((c) => !talk.get(h.id).includes(c)), talk.get(h.id))));
+  let sec = null, page = null; // 照论文的章节分开：哪一节、第几页只写一次，翻了页再写
+  fill(list, listed.flatMap((h) => {
+    const s = sectionOf(h), at = placeOf(h)?.page ?? 0, head = s !== sec, turn = !head && at !== page;
+    [sec, page] = [s, at];
+    return [...(head ? [sectionHead(s, at)] : []), changeCard(h, why.get(h.id).filter((c) => !talk.get(h.id).includes(c)), talk.get(h.id), turn)];
+  }));
 }
 
-/** 一处修改的卡片。why：按哪几条批注改的；talk：对这处修改的评论。会变的都写进 sig。 */
-function changeCard(h, why, talk) {
+/** 只改了一个数，那句话又不长：句子里已经一红一绿，不用再单写一遍。只看“数字”时照写，方便一路扫下来。 */
+const saidOnce = (h) => ui.only.kind !== "number" && h.facts.length === 1 && Math.max((h.old_text || "").length, (h.new_text || "").length) < 260;
+
+const pageName = (page) => (page ? `第 ${page} 页` : "不在 PDF 中显示");
+const sectionName = (s) => (s === ":other" ? "参考文献等其他文件" : s || "第一节之前");
+function sectionHead(s, page) {
+  const no = ui.outline.find((o) => o.title === s)?.no || "", said = pageName(page);
+  return { sig: ["head", s, no, said].join("|"), make: () => el("li", { class: "sec-head" }, no ? el("span", { class: "no", text: no }) : null, el("span", { class: "name", text: sectionName(s), title: sectionName(s) }), el("span", { class: "where", text: said })) };
+}
+
+/** 一处修改的卡片。why：按哪几条批注改的；talk：对这处修改的评论；turn：从这里起到了另一页。会变的都写进 sig。 */
+function changeCard(h, why, talk, turn) {
   const page = placeOf(h)?.page, active = ui.active === h.id, kept = isKept(h), open = active || !kept;
-  return { sig: [h.id, uid(h), page, active, kept, aiRunning(), ui.commenting === keyOf(h), why.map(uid), "/", talk.map(uid)].join(), make: () => listItem(`change ${kept ? "kept" : ""}`, h.id, () => select(h.id, { scrollDoc: true }),
-    el("div", { class: "head" }, el("span", { text: page ? `第 ${page} 页` : "不在 PDF 中显示" }), kept ? el("span", { text: "已保留" }) : null,
-      KIND[h.kind] ? el("span", { text: KIND[h.kind] }) : null,
-      el("span", { class: "grow" }), el("span", { class: "where", title: h.file, text: where(h) })),
-    factsLine(h), diffNode(h), ...(open ? why.map((c) => reasonLine(c, active)) : []),
+  return { sig: [h.id, uid(h), page, turn, ui.only.kind === "number", active, kept, aiRunning(), ui.commenting === keyOf(h), why.map(uid), "/", talk.map(uid)].join(), make: () => listItem(`change ${kept ? "kept" : ""}${turn && !KIND[h.kind] ? " idle" : ""}`, h.id, () => select(h.id, { scrollDoc: true }),
+    kept ? el("span", { class: "kept-mark", title: "已保留" }, icon("check"), el("span", { class: "said", text: "已保留" })) : null,
+    turn || KIND[h.kind] ? el("div", { class: "head" }, KIND[h.kind] ? el("span", { text: KIND[h.kind] }) : null,
+      el("span", { class: "grow" }), turn ? el("span", { class: "where", text: pageName(page) }) : null) : null,
+    saidOnce(h) ? null : factsLine(h), diffNode(h), ...(open ? why.map((c) => reasonLine(c, active)) : []),
+    active ? el("div", { class: "source", title: h.file, text: where(h) }) : null,
     open ? el("div", { class: "actions" }, ...changeButtons(h), el("span", { class: "grow" }), commentButton(h)) : null,
     changeThread(h, talk)) };
 }

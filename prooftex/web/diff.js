@@ -134,7 +134,17 @@ export function plainMath(s) {
   return t.replace(/\ue002(?=[^\s)\]},.;=+−-])/g, "\u2009").replace(/\ue002/g, "").replace(/\\([{}])/g, "$1"); // 分数后面紧跟着别的，隔开一点
 }
 
+/** 源码里一段话分几行写，排出来是连着的：接成一行。空行、\\\\、列表项、标题和环境的换行照留。 */
+const flow = (s) => {
+  const lines = s.split(/\r?\n/), stands = /^\s*(?:$|%|\\(?:item|begin|end|(?:sub)*section|(?:sub)?paragraph|chapter|part|caption|label|centering|(?:top|mid|bottom|h)(?:rule|line)|cmidrule|cline|includegraphics|input|include|bibliography|usepackage|documentclass|title|author|date|maketitle|new\w+|def)(?![A-Za-z]))/;
+  return lines.reduce((out, x, i) => {
+    const prev = lines[i - 1], joins = i && !stands.test(x) && (!stands.test(prev) || /^\s*\\item(?![A-Za-z])/.test(prev)) && !/\\\\\*?(?:\[[^\]]*\])?\s*$|(?<!\\)%/.test(prev);
+    return !i ? x : joins ? `${out.trimEnd()} ${x.trimStart()}` : `${out}\n${x}`;
+  }, "");
+};
+
 function forReading(s, refs, labels, heads) {
+  s = flow(s);
   const kept = [], stash = (x) => `\ue000${kept.push(x) - 1}\ue001`;
   let t = refs ? s.replace(CITE, (_, x) => stash(`[${x.replace(/\s*,\s*/g, ", ")}]`)) : s.replace(CITE, stash);
   t = t.replace(LABEL, labels ? "" : stash).replace(KEEP, stash);
@@ -183,6 +193,24 @@ export function readablePair(old, now, { file = "", cut = false } = {}) {
   const at = cut && old && now ? loose(old) : -1, parts = at >= 0 && at < from ? raw.map((s) => s.slice(at + 1).replace(/^[\s,.;:)\]]+/, "")) : raw; // 从命令中间截断的：从括号后面开始
   const heads = !old.trim() || !now.trim() || same(HEAD), nice = parts.map((s) => forReading(s, sameRefs(...raw) || !old.trim() || !now.trim(), same(LABEL) || !old.trim() || !now.trim(), heads));
   return nice[0] === nice[1] ? raw : nice;
+}
+
+const SENTENCE = /(?<!\b(?:Figs?|Eqs?|Tabs?|Secs?|Refs?|Alg|App|al|e\.g|i\.e|vs|cf|resp|Drs?|Prof|No|[A-Z]))[.!?][”"’')\]]*(?=\s+[A-Z“"‘(\[•]|\s*$)\s*|[。！？][”’）]*\s*|\n\s*/g;
+/** 前后文只留改动所在的那句话：从句首读起，到句尾为止。表格照原样。返回 { parts, cut }：cut 是两头还算不算截断的。 */
+export function ownSentence(parts, cut = [false, false]) {
+  let [head, tail] = [!!cut?.[0], !!cut?.[1]];
+  if (parts.length < 2 || parts.some((p) => p.text.includes(CELL))) return { parts, cut: [head, tail] };
+  const out = parts.map((p) => ({ ...p })), first = out[0], last = out.at(-1), changed = parts.find((p) => p.op !== "eq");
+  if (first.op === "eq") { // 最后一个句尾之后；改动本身就是句首时，前文都不要。句尾后面是什么字，要看到改动里去
+    const next = (parts[2]?.op === "ins" && parts[1].op === "del" ? parts[2] : changed).text.trimStart()[0] || "", at = [...`${first.text}${next}`.matchAll(SENTENCE)].map((m) => m.index + m[0].length).filter((i) => i <= first.text.length).at(-1);
+    if (at !== undefined) { first.text = first.text.slice(at); head = false; }
+  }
+  if (last.op === "eq") {
+    const raw = out.at(-2).text, before = raw.trimEnd(), ended = [...before.slice(-12).matchAll(SENTENCE)].some((m) => m.index + m[0].length === before.slice(-12).length) && /^\s+[A-Z“"‘(\[•]|^\s*\n|^[^\s\w,;:，；：、]*[\u4e00-\u9fff]/.test(raw.slice(before.length) + last.text);
+    const m = ended ? null : [...last.text.matchAll(SENTENCE)].find((x) => x.index + x[0].length < last.text.length || !tail);
+    if (ended) { last.text = ""; tail = false; } else if (m) { last.text = last.text.slice(0, m.index + m[0].length).trimEnd(); tail = false; }
+  }
+  return { parts: out.filter((p) => p.text), cut: [head, tail] };
 }
 
 /** 新取来的一份列表里，内容没变的仍用原来的对象；一处都没变，连列表也用原来的。这样看是不是同一个对象，就知道变没变。 */

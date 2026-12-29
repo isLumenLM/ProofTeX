@@ -462,7 +462,7 @@ body.side-hidden:not(.no-project) #rail { display: flex; }
 #btn-general { margin-left: -10px; background: transparent; } #btn-general:hover { background: var(--wash); }
 #chg-prev { margin-left: -4px; }
 #change-progress { margin-left: 6px; }
-.list { list-style: none; margin: 0; padding: 0 0 24px; overflow: auto; scrollbar-gutter: stable; flex: 1; min-height: 0; } /* 给滚动条留好位置：展开一条、列表变长时，别的条目不会跟着重新换行 */
+.list { list-style: none; margin: 0; padding: 0 0 24px; overflow: hidden auto; scrollbar-gutter: stable; flex: 1; min-height: 0; } /* 给滚动条留好位置：展开一条、列表变长时，别的条目不会跟着重新换行 */
 /* 列表里的一条：点中的变成白纸条，和页边一样 */
 .item { position: relative; margin: 0 2px 0 13px; padding: 12px 12px 14px 7px; border-radius: 2px; cursor: pointer; transition: background-color .16s; }
 .item + .item:not(.active)::before { content: ""; position: absolute; top: 0; left: 7px; right: 12px; height: 1px; background: var(--line-soft); }
@@ -531,9 +531,10 @@ textarea[data-draft^="reply:"] { min-height: 0 !important; }
 .actions button { height: 30px; padding: 0 12px; }
 .actions .quiet { color: var(--muted); }
 .actions .quiet:hover:not(:disabled) { color: var(--text); }
-@media (hover: hover) { /* 列表读起来像一页清样：指到哪一处，那一处的右上角才出现按钮；选中的一直有 */
-  .item.change:not(.active) > .actions { position: absolute; top: 7px; right: 7px; gap: 2px; margin: 0; padding-left: 26px; background: linear-gradient(90deg, transparent, var(--over) 26px); --over: color-mix(in srgb, var(--slip) 42%, var(--panel)); }
-  .item.change:not(.active) > .actions > button { height: 28px; padding: 0 9px; } .item.change:not(.active) > .actions > .grow { display: none; }
+@media (hover: hover) { /* 列表读起来像一页清样：指到哪一处，下边线上才出现按钮，不盖住字；选中的一直有 */
+  .item.change:not(.active) > .actions { position: absolute; z-index: 2; bottom: -14px; right: 8px; gap: 0; margin: 0; padding: 1px; border-radius: 3px; background: var(--slip); box-shadow: var(--cast-s); }
+  .item.change:not(.active):is(:hover, :focus-within) { z-index: 1; }
+  .item.change:not(.active) > .actions > button { height: 26px; padding: 0 9px; background: none; } .item.change:not(.active) > .actions > .grow { display: none; }
   .item.change:not(.active, :hover, :focus-within) > .actions { opacity: 0; }
 }
 .keep:not(.undo) { gap: 4px; padding-left: 9px !important; background: var(--ins-soft); color: var(--ins); font-weight: 600; }
@@ -558,10 +559,18 @@ textarea[data-draft^="reply:"] { min-height: 0 !important; }
 #chg-pop .diff { max-height: 260px; overflow: auto; }
 .diff del { color: var(--del); text-decoration-thickness: 1.25px; }
 .diff ins { color: var(--ins); text-decoration-thickness: 1.25px; text-underline-offset: 4px; }
+.dots { font-style: normal; } .dots:first-child { margin-right: .3em; } .dots:last-child { margin-left: .3em; }
+.kept-mark { position: absolute; top: 15px; right: 0; color: var(--ins); } .kept-mark .i { width: 13px; height: 13px; } .kept-mark .said { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .diff del + ins, .diff ins + del { margin-left: 3px; }
 :is(.diff, blockquote, .now) .cell { display: inline-block; height: 1.05em; margin: 0 .3em; border-left: 1px solid var(--line); vertical-align: -.16em; } /* 表格两格之间 */
 .rv-from { margin-top: 5px; font: 14.5px/1.5 var(--song); color: var(--muted); } .balloon .rv-from { margin-top: 0; }
 .rv-head { margin: 0 20px; padding: 20px 0 6px; border-bottom: 1px solid var(--line); font: 18px/1.5 var(--song); }
+.sec-head { position: sticky; top: -1px; z-index: 3; display: flex; align-items: baseline; gap: 10px; margin: 0 0 0 8px; padding: 14px 14px 7px 12px; background: linear-gradient(var(--line), var(--line)) 12px 100% / calc(100% - 26px) 1px no-repeat var(--panel); font: 17px/1.4 var(--song); } /* 往下翻时停在顶上，总知道在哪一节 */
+.item + .sec-head { margin-top: 10px; }
+.sec-head .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .sec-head .no { flex: none; } .sec-head .where { flex: none; font: 14px/20px var(--song); }
+.sec-head + .item::before { display: none; }
+#change-list .item { scroll-margin-top: 56px; }
+.item.change > :first-child:is(.diff, .facts), .kept-mark + :is(.diff, .facts), .item.idle > .head + :is(.diff, .facts) { margin-top: 0; }
 .head .rv-no { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 14px/20px var(--song); color: var(--text); } .resp-none { margin-top: 6px; }
 .resp { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line); font: 13.5px/1.6 var(--sans); }
 .resp-head { display: flex; justify-content: space-between; gap: 10px; font-size: 12.5px; font-weight: 600; } .resp-head .where { font-weight: 400; }

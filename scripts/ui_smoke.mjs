@@ -815,18 +815,20 @@ async function part1() {
   await cdp.shot("09a-versions");
   await cdp.click("#ver-list li:last-child .ver");
   await cdp.waitFor(`Number(document.getElementById("change-count").textContent) >= 3`, 10000, "与初始版本对比");
-  const labels = await cdp.eval(`[...document.querySelectorAll("#change-list .item .head > span:first-child")].map((x) => x.textContent)`);
-  check(labels.length >= 3 && labels.every((x) => /^第 \d+ 页$/.test(x)), "可以选择与任一版本对比；新修订稿排好之前，页码也不出错", labels);
+  const labels = await cdp.eval(`[...document.querySelectorAll("#change-list .sec-head")].map((x) => [x.querySelector(".name").textContent, x.querySelector(".where").textContent])`);
+  check(labels.length >= 2 && new Set(labels.map(([name]) => name)).size === labels.length && labels.every(([name, page]) => name && /^第 \d+ 页$/.test(page)), "可以选择与任一版本对比；新修订稿排好之前，页码也不出错", labels);
   await cdp.shot("09-compare-initial");
+  const tidyList = await cdp.eval(`(() => { const l = document.getElementById("change-list"); return [l.scrollWidth - l.clientWidth, [...l.querySelectorAll(".diff")].map((d) => d.textContent).filter((t) => /…\\s|\\s…/.test(t)), [...l.querySelectorAll(".item:not(.active) .where")].map((x) => x.textContent).filter((t) => /\\.tex/.test(t))]; })()`);
+  check(tidyList[0] <= 0 && !tidyList[1].length && !tidyList[2].length, "修改按论文的章节分开列，卡片里只有那句话；列表不左右滚", JSON.stringify(tidyList));
 
   step("修改分级：只看一类，批量保留，撤销");
-  const facts = await cdp.eval(`[...document.querySelectorAll("#change-list .facts")].map((x) => x.textContent)`);
   const codes = await cdp.eval(`[...document.querySelectorAll("#change-list .diff")].map((x) => x.textContent).filter((x) => /\\\\(?:item|section|caption|label|footnote|frac)|\\$/.test(x))`);
   check(codes.length === 0, "修改列表里读到的是论文内容，不露出排版命令", codes);
-  check(facts.some((x) => x.includes("改为")), "改了数字的地方，先写明从多少改成多少", facts);
   const total = Number(await text("#change-count"));
   await cdp.click('#filter-kinds [data-kind="number"]');
   const only = await cdp.eval(`({ items: document.querySelectorAll("#change-list .item").length, facts: document.querySelectorAll("#change-list .item .facts").length, keep: document.getElementById("btn-keep-all").textContent, chips: document.getElementById("filter-kinds").innerText })`);
+  const facts = await cdp.eval(`[...document.querySelectorAll("#change-list .facts")].map((x) => x.textContent)`);
+  check(facts.some((x) => x.includes("改为")), "只看“数字”时，每处先写明从多少改成多少", facts);
   check(only.items > 0 && only.items < total && only.facts === only.items && only.keep === `保留这 ${only.items} 处`, "点“数字”只列出改了数字的修改", only);
   await cdp.shot("09c-filter");
   await cdp.click("#btn-keep-all");
@@ -836,8 +838,8 @@ async function part1() {
   check(true, "只保留列出的这一类，并且可以撤销");
   await cdp.click('#filter-kinds [data-kind=""]');
   await cdp.eval(`(() => { const s = document.getElementById("filter-section"); s.value = [...s.options].find((o) => o.text.startsWith("Method")).value; s.dispatchEvent(new Event("change")); })()`);
-  const sec = await cdp.eval(`[...document.querySelectorAll("#change-list .item .head .where")].map((x) => x.title)`);
-  check(sec.length > 0 && sec.length < total && sec.every((x) => x.endsWith("method.tex")), "可以只看某一节的修改", sec);
+  const sec = await cdp.eval(`[...document.querySelectorAll("#change-list .sec-head")].map((x) => x.textContent)`), some = await cdp.eval(`document.querySelectorAll("#change-list .item").length`);
+  check(some > 0 && some < total && sec.length === 1 && sec[0].startsWith("2Method"), "可以只看某一节的修改", sec);
   await cdp.eval(`(() => { const s = document.getElementById("filter-section"); s.value = "*"; s.dispatchEvent(new Event("change")); })()`);
 
   step("外部 AI 通过命令行交回");
@@ -966,7 +968,7 @@ async function part4() {
   const t0 = Date.now();
   const settled = await cdp.waitFor(`document.getElementById("mark-state").hidden && document.body.dataset.view && document.querySelector('.page[data-page="1"]')?.dataset.rendered === "1" && [...document.querySelectorAll("#pages .textLayer span")].some((x) => x.textContent.includes("See"))`, 60000, "编译失败后修订稿更新").catch(() => false);
   check(settled, "编译失败后，上一次结果的修订稿照常排好", { ms: Date.now() - t0 });
-  check(await cdp.eval(`document.querySelector("#change-list .item .head").textContent.startsWith("第 1 页") && document.querySelectorAll("#pages .chg-bar").length === 1`), "文件末尾新增的段落也能定位");
+  check(await cdp.eval(`document.querySelector("#change-list .sec-head .where").textContent === "第 1 页" && document.querySelectorAll("#pages .chg-bar").length === 1`), "文件末尾新增的段落也能定位");
   await cdp.shot("10-build-failed");
   await cdp.click("#build-fix");
   await cdp.waitFor(`!document.getElementById("editor").hidden`, 5000, "打开出错的几行");
@@ -1059,6 +1061,27 @@ async function part4() {
   await cdp.key("j", "KeyJ");
   check((await desk())[3] === "composer-body", "点过别处再打字，字还是写进纸条，不当快捷键", await desk());
   await cdp.key("Escape", "Escape");
+
+  step("换页时，旧页面的查询晚到");
+  await cdp.eval(`document.getElementById("toast").hidden = true`); // 还能撤销时，页面先不换
+  await cdp.waitFor(`document.body.dataset.view && !document.querySelector("#btn-marks.busy")`, 30000, "修订稿排好");
+  await cdp.eval(`window.__late = 0; window.__old = 0; window.fetch = async (u, o) => {
+    if (window.__late || !String(u).includes("/api/state?view=")) return __fetch(u, o);
+    window.__late = 1;
+    const r = await __fetch(u, o), d = await r.json();
+    for (const c of d.comments) c.body = "旧页面上的";
+    await new Promise((done) => setTimeout(done, 3000));
+    window.__late = 2;
+    return new Response(JSON.stringify(d), { status: r.status, headers: r.headers });
+  }; new MutationObserver(() => { if (document.getElementById("pages").textContent.includes("旧页面上的")) window.__old++; }).observe(document.getElementById("pages"), { childList: true, subtree: true });`);
+  await cdp.waitFor(`window.__late === 1`, 15000, "查询发出去了");
+  await cdp.click("#btn-marks");
+  await cdp.waitFor(`document.body.dataset.view === ""`, 15000, "换成原来的 PDF");
+  const early = await cdp.eval(`window.__late`);
+  await cdp.waitFor(`window.__late === 2`, 15000, "旧查询回来了");
+  await sleep(600);
+  check(early === 1 && await cdp.eval(`window.__old`) === 0, "旧页面的查询在换页之后才回来：不用它，批注的方框和引线不会跑到旧位置", [early, await cdp.eval(`window.__old`)]);
+  await cdp.eval(`window.fetch = __fetch`);
 
   noErrors();
 }
