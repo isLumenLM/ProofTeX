@@ -729,11 +729,12 @@ button.primary.danger:hover:not(:disabled) { background: #862219; }
 #keys-list { display: grid; grid-template-columns: max-content 1fr; gap: 9px 24px; align-items: baseline; margin: 10px 0 0; padding: 14px 4px; }
 #keys-list dd { margin: 0; color: var(--muted); }
 #papers-dialog { width: min(1120px, calc(100vw - 24px)); }
-#papers-table { width: 100%; margin-top: 14px; border-collapse: collapse; line-height: 1.55; }
-#papers-table th { padding: 8px 14px 8px 4px; border-bottom: 1px solid var(--text); font: 15.5px/1.5 var(--song); text-align: left; white-space: nowrap; }
-#papers-table thead td { border-bottom: 1px solid var(--text); }
+#papers-table { width: 100%; margin-top: 14px; border-collapse: separate; border-spacing: 0; line-height: 1.55; }
+#papers-table tr, .w-sheet tr { position: relative; }
+#papers-table thead tr::after, #papers-table tbody tr + tr::after, .w-sheet tr:first-child::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 1px; background: currentColor; } /* 横线整行画一条：各格分开画，交界处会断 */
+#papers-table tbody tr + tr::after { top: 0; bottom: auto; background: var(--line-soft); }
+#papers-table th { padding: 8px 14px 8px 4px; font: 15.5px/1.5 var(--song); text-align: left; white-space: nowrap; }
 #papers-table tbody td { padding: 12px 14px 12px 4px; vertical-align: baseline; white-space: nowrap; }
-#papers-table tbody tr + tr td { border-top: 1px solid var(--line-soft); }
 #papers-table tbody td:first-child { width: 40%; white-space: normal; }
 #papers-table tbody td:last-child { padding: 7px 0; width: 32px; vertical-align: top; } #papers-table td:last-child .icon { color: var(--muted); }
 #papers-table td > span, #papers-table td > div { display: block; }
@@ -799,9 +800,9 @@ button.primary.danger:hover:not(:disabled) { background: #862219; }
 .w-sheet mark { background: linear-gradient(transparent 52%, rgba(255, 208, 40, .62) 52% 94%, transparent 94%) no-repeat 0 / 100% 100%; color: inherit; animation: w-mark .7s .3s ease-out backwards; -webkit-box-decoration-break: clone; }
 .w-sheet del { color: #ad3025; text-decoration-thickness: 1.5px; }
 .w-sheet ins { color: #1a6646; text-decoration-thickness: 1.5px; text-underline-offset: .22em; animation: w-in .4s 1.7s backwards; }
-.w-sheet table { width: 78%; margin: 1.9em auto 0; border-collapse: collapse; border-bottom: 1.5px solid; text-align: center; hyphens: none; }
+.w-sheet table { width: 78%; margin: 1.9em auto 0; border-collapse: separate; border-spacing: 0; border-bottom: 1.5px solid; text-align: center; hyphens: none; }
 .w-sheet caption { padding-bottom: .5em; white-space: nowrap; }
-.w-sheet th { padding: .25em 0; border-top: 1.5px solid; border-bottom: 1px solid; font-weight: 400; } .w-sheet td { padding: .12em 0; } .w-sheet tr:nth-child(2) td { padding-top: .35em; } .w-sheet tr:last-child td { padding-bottom: .35em; }
+.w-sheet th { padding: .25em 0; font-weight: 400; } .w-sheet tr:first-child::before { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 1.5px; background: currentColor; } .w-sheet td { padding: .12em 0; } .w-sheet tr:nth-child(2) td { padding-top: .35em; } .w-sheet tr:last-child td { padding-bottom: .35em; }
 .w-sheet :is(th, td):first-child { padding-left: .5em; text-align: left; }
 .w-sheet .seal { display: block; width: 2.9em; height: 2.9em; margin: 2em 0 0 auto; animation: stamp .4s 2.3s cubic-bezier(.3, 0, .2, 1) backwards; }
 /* 不设 top：便签与被批注的那一行同高 */
@@ -839,7 +840,6 @@ button.primary.danger:hover:not(:disabled) { background: #862219; }
   /* 总览改为一份一块，各项自带名称 */
   #papers-table thead { display: none; }
   #papers-table tr { position: relative; display: block; padding: 12px 40px 12px 0; }
-  #papers-table tr + tr { border-top: 1px solid var(--line-soft); }
   #papers-table tbody td { display: block; width: auto; padding: 2px 0; border: 0 !important; white-space: normal; }
   #papers-table tbody td:empty { display: none; }
   #papers-table td[data-name]::before { content: attr(data-name) "："; color: var(--muted); }

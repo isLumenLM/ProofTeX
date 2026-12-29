@@ -75,27 +75,31 @@ def _is_prose(hb: Box, tags: set[int], start: int, end: int) -> bool:
     return last.kind == "g" and last.h >= hb.bbox[2] - 1 and not any(x.kind == "$" for x in hb.leaves) and hb.leaves[0].kind == "x"
 
 
-def _frame(page: Page) -> tuple[set[int], set[int]]:
+def _frame(page: Page, lua: bool = False) -> tuple[set[int], set[int]]:
     """换页时由 TeX 自动排出的部分：页眉、页脚，以及整页、整栏的外框。返回这些盒子和记录的 id。
 
     它们都记在“换页那一刻正好读到的源码行”上，和那一行的内容无关；不去掉的话，那一行是公式时，公式就会占满整页。
     正文区是在那一刻排出的盒子里，装下其余各行的最小一个；它之外的就是页眉和页脚。
+    lua：LuaTeX 在那一刻还会把各行里零星的字也记到这一行上。这一行的内容不会装在更早排好的盒子里，凭这个认。
     """
     if not page.boxes:
         return set(), set()
     key = (page.boxes[0].tag, page.boxes[0].line)
-    rows = [((b.bbox[1] + b.bbox[3]) / 2, len(b.leaves)) for b in page.boxes if b.kind == "(" and any((x.tag, x.line) != key for x in b.leaves)]
-    total = sum(n for _, n in rows)
+    rows = [((b.bbox[0] + b.bbox[2]) / 2, (b.bbox[1] + b.bbox[3]) / 2, len(b.leaves)) for b in page.boxes if b.kind == "(" and any((x.tag, x.line) != key for x in b.leaves)]
+    total = sum(n for *_, n in rows)
     if not total:
         return set(), set()
     made = [b for b in page.boxes if b.kind in "[(" and (b.tag, b.line) == key and b.w > 0]  # 双栏时两栏由一个横盒并排装着
-    holds = [b for b in made if sum(n for y, n in rows if b.bbox[1] <= y <= b.bbox[3]) >= 0.97 * total]
+    holds = [b for b in made if sum(n for _, y, n in rows if b.bbox[1] <= y <= b.bbox[3]) >= 0.97 * total]
+    stray = {id(x) for x in page.leaves if lua and (x.tag, x.line) == key and x.hbox is not None and (x.hbox.tag, x.hbox.line) != key}
     if not holds:
-        return set(), set()
+        return set(), stray
     top, bottom = min((b.bbox[1::2] for b in holds), key=lambda y: y[1] - y[0])
     outside = lambda b: b.bbox[3] <= top + 0.5 or b.bbox[1] >= bottom - 0.5
+    # 页首有跨栏的标题或宽图时，并排装着两栏的横盒在它下面，装不下整页：里面大半是别的行的，也是外框
+    holds += [b for b in made if b not in holds and sum(n for x, y, n in rows if b.contains(x, y)) >= 0.3 * total]
     boxes = {id(b) for b in holds} | {id(b) for b in page.boxes if (b.tag, b.line) == key and (outside(b) or b.w <= 0)}
-    return boxes, {id(x) for x in page.leaves if (x.tag, x.line) == key and x.hbox is not None and id(x.hbox) in boxes}
+    return boxes, {id(x) for x in page.leaves if (x.tag, x.line) == key and x.hbox is not None and id(x.hbox) in boxes} | stray
 
 
 def _fold(name: str) -> str:
@@ -115,14 +119,14 @@ def pieces(rects: list, gap: float = 40.0) -> list[list[float]]:
 
 
 class SyncTeX:
-    def __init__(self, inputs: dict[int, str], pages: dict[int, Page]):
+    def __init__(self, inputs: dict[int, str], pages: dict[int, Page], lua: bool = False):
         self.inputs = inputs  # tag -> 编译时记录的原始路径
         self.pages = pages
         self.rel: dict[int, str] = {}  # tag -> 项目相对路径（只含项目内文件）
         # (tag, 行号) -> [(页, 页内序号, 记录或盒子)]：长论文中要查上百次，不能每次扫描全部页面
         self._by_line: dict[tuple[int, int], list[tuple]] = {}
         self._boxes: dict[tuple[int, int], list[tuple]] = {}
-        self._auto = {num: _frame(page) for num, page in pages.items()}  # 行号换算（renumber）之前就认出来
+        self._auto = {num: _frame(page, lua) for num, page in pages.items()}  # 行号换算（renumber）之前就认出来
         self._index()
 
     def _index(self) -> None:
@@ -239,12 +243,13 @@ class SyncTeX:
                 page.leaves.append(leaf)
                 if parent_h:
                     parent_h.leaves.append(leaf)
-        if below > above:  # LuaTeX 记的是竖盒的顶端，别的引擎记的是基线：统一成基线
+        lua = below > above
+        if lua:  # LuaTeX 记的是竖盒的顶端，别的引擎记的是基线：统一成基线
             for pg in pages.values():
                 for b in pg.boxes:
                     if b.kind in "[v":
                         b.v += b.ht
-        return cls(inputs, pages)
+        return cls(inputs, pages, lua)
 
     # ---------- 输入文件映射 ----------
     def map_inputs(self, root: Path, exclude_dirs: tuple[str, ...] = ()) -> dict[int, str]:

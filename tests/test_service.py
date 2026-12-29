@@ -225,6 +225,23 @@ class WorkflowTest(unittest.TestCase):
             self.assertEqual((a["kind"], a["line_start"], a["line_end"]), ("region", 33, 38))
             self.assertTrue(a["source_text"].startswith("\\begin{figure}"))
 
+    def test_prose_filed_under_a_formula_is_put_right(self):
+        """以前双栏稿的公式外框会占满整页，选中的正文记成了公式：下次编译时改回来；公式里选的、拿不准的不动。"""
+        with TempProject() as t:
+            p = Project(t.root)
+            t.fake_build(p)
+            o = next(o for o in p.objects() if o["kind"] == "equation")
+            at = (o["page"], o["bbox"], "改一改", o["file"], o["line_start"], o["line_end"])
+            p.add_comment_object(*at, text="widely used as teach- ing")
+            p.add_comment_object(*at, text="1 N")
+            p.add_comment_object(*at, text="words that are nowhere in this manuscript")
+            wrong = p.add_comment_object(*at, text="widely used as teaching examples")
+            p.refresh_anchors()
+            a = p.get_comment(wrong["id"])["anchor"]
+            self.assertEqual((a["kind"], a["file"], a["source_text"], a["locate_status"]), ("text", "sections/intro.tex", "widely used as teaching examples", "ok"))
+            self.assertEqual((a["page"], a["build_id"]), (1, p.latest_build()["id"]))
+            self.assertEqual([p.get_comment(f"C00{i}")["anchor"]["kind"] for i in (1, 2, 3)], ["region"] * 3)
+
     def test_part_of_formula(self):
         from prooftex.prompt import build_prompt
         with TempProject() as t:

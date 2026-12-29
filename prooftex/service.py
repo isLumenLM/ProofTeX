@@ -841,6 +841,9 @@ class Project:
             summary["checked"] += 1
             with Tx(self.conn) as c:
                 a = c.execute("SELECT * FROM anchors WHERE comment_id = ?", (cid,)).fetchone()
+                if fix := self._misplaced(c, a, hashes):
+                    self._update_anchor(c, cid, a, fix, "misplaced")
+                    a = c.execute("SELECT * FROM anchors WHERE comment_id = ?", (cid,)).fetchone()
                 new = self._migrate_one(c, a, st, hashes, sizes, b)
                 status = new.get("locate_status", a["locate_status"])
                 if new.get("line_start") not in (None, a["line_start"]):
@@ -851,6 +854,27 @@ class Project:
                     self._update_anchor(c, cid, a, new, new.pop("_reason", "refresh"))
             summary["needs_confirm" if status != "ok" else "ok"] += 1
         return summary
+
+    def _misplaced(self, c, a, hashes) -> dict | None:
+        """选中的是正文，却记在了一个公式上：以前双栏稿的公式外框会占满整页，选什么都算选中公式。
+        那段文字在稿件里只有一处时，改回到那里；拿不准的不动。"""
+        said = a["selected_text"] or ""
+        if (a["kind"] != "region" or OBJECT_ENVS.get(_block_env(a["source_text"]), "equation") != "equation" or not _block_env(a["source_text"])
+                or len(re.findall(r"[A-Za-z]{3,}|[\u3400-\u9fff]", said)) < 2 or _shares_words(a["source_text"], said)):
+            return None
+        bare = lambda s: re.sub(r"\s+", "", anc.normalize(s))
+        files = [f for f, h in hashes.items() if h and f.endswith(".tex") and (self.root / f).is_file()]
+        hits = [f for f in files for _ in range(bare(self._read(f)[0]).count(bare(said)))]
+        if len(hits) != 1:
+            return None
+        content, h = self._read(hits[0], snapshot_conn=c)
+        loc = anc.find_selection(content, said, [1, len(content.splitlines())])
+        if loc.status != "ok" or not loc.reason.startswith("exact"):
+            return None
+        before, after = anc.Text(content).context(loc.char_start, loc.char_end)
+        return {"kind": "text", "file": hits[0], "line_start": loc.line_start, "line_end": loc.line_end, "char_start": loc.char_start, "char_end": loc.char_end,
+                "source_text": content[loc.char_start:loc.char_end], "context_before": before, "context_after": after, "file_sha256": h,
+                "locate_status": "ok", "confidence": loc.confidence, "note": loc.reason, "candidates": None, "build_id": None}
 
     def _migrate_one(self, c, a, st, hashes, sizes, b) -> dict:
         path = self.root / a["file"]

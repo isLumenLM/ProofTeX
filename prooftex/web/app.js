@@ -1877,7 +1877,7 @@ function arrange(info) {
     const near = own ? own.side.offsetLeft + (isLeft ? own.side.offsetWidth : 0) : 0, edge = page + (isLeft ? -2 : wide + 2);
     all.forEach((it, i) => {
       const y = crisp(it.y * info.scale + 0.5), x = page + (isLeft ? it.rect[0] * info.scale - it.gap : it.rect[2] * info.scale + it.gap), end = it === slip ? slip.x : near;
-      const turn = isLeft ? Math.max(edge, end) : Math.min(edge, end), d = `M${x},${y} L${turn},${y} L${end},${tops[i] + 20}`;
+      const turn = isLeft ? Math.max(edge, end) : Math.min(edge, end), d = `M${x},${y} L${turn},${y} L${end},${y > tops[i] + 8 && y < tops[i] + (it === slip || it.on ? it.h - 8 : 32) ? y : tops[i] + 20}`; // 差几个像素时直着过去，不拐小弯
       it.line.setAttribute("d", d);
       if (it === slip) return;
       it.node.style.top = `${tops[i]}px`;

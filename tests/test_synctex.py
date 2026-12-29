@@ -134,6 +134,37 @@ class FormulaBoxTest(unittest.TestCase):
                     self.assertTrue(all(4 <= b[3] - b[1] <= 75 and b[1] > 60 for b in at[3]), at)
 
 
+    @unittest.skipUnless(shutil.which("pdflatex") and shutil.which("lualatex"), "需要 TeX")
+    def test_twocolumn_page_with_spanning_title(self):
+        """双栏稿首页有跨栏的标题、中间有跨栏的宽图：换页时读到的公式不能占满整页，也不能多出别处的碎块。"""
+        eqs = ["\\begin{align}\na_{%d} &= b, \\\\\nd &= e.\n\\end{align}", "\\begin{equation}\nx_{%d} = \\frac{a}{b}\n\\end{equation}", "\\[ y_{%d} = z \\]"]
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, True)
+
+        def boxes(job):
+            engine, shift = job
+            d = tmp / f"{engine}{shift}"
+            d.mkdir()
+            src = ["\\documentclass[twocolumn]{article}\\usepackage{amsmath}\\title{Synthetic}\\author{Nobody}", "\\begin{document}", "\\maketitle", "\\noindent\\rule{1pt}{%dpt}\n" % shift]
+            for i in range(40):
+                src += ["Synthetic filler words number %d go here and continue for a few lines so that\nthe paragraph takes some room on the page before the display is shown" % i, eqs[i % 3] % i, "where the text continues after it.\n"]
+                if i % 9 == 4:
+                    src += ["\\begin{figure*}[t]\\centering\n\\rule{300pt}{90pt}\n\\caption{Wide.}\n\\end{figure*}\n"]
+            text = "\n".join(src + ["\\end{document}"])
+            (d / "m.tex").write_text(text, encoding="utf-8")
+            subprocess.run([engine, "-synctex=1", "-interaction=batchmode", "m.tex"], cwd=d, stdout=subprocess.DEVNULL, timeout=120)
+            st = SyncTeX.load(d / "m.synctex.gz")
+            st.map_inputs(d)
+            return [(job, a, env, [b for h in st.forward("m.tex", a, z, block=True) for b in pieces(h["rects"])]) for kind, env, a, z in find_objects(text) if kind == "equation"]
+
+        with ThreadPoolExecutor(4) as pool:
+            for got in pool.map(boxes, [(e, s) for e in ("pdflatex", "lualatex") for s in (0, 60, 120)]):
+                self.assertEqual(len(got), 40)
+                for at in got:
+                    self.assertTrue(at[3] and (at[2] == "align" or len(at[3]) == 1), at)
+                    self.assertTrue(all(b[2] - b[0] < 240 and b[3] - b[1] < 60 for b in at[3]), at)
+
+
 class HeadingTest(unittest.TestCase):
     @unittest.skipUnless(shutil.which("pdflatex") and shutil.which("xelatex"), "需要 TeX")
     def test_headings_are_where_they_are_printed(self):

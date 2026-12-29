@@ -1646,6 +1646,8 @@ try {
   if (cdp) {
     try {
       await cdp.shot(`99-error-${PART}`);
+      const tex = await cdp.eval(`document.getElementById("build-log")?.textContent.slice(-1500) || ""`);
+      if (tex) console.log("TeX 日志", tex);
       console.log("DOM", JSON.stringify(await cdp.eval(`({
         pages: document.querySelectorAll('.page').length,
         rendered: [...document.querySelectorAll('.page')].map((p) => p.dataset.rendered || ""),
