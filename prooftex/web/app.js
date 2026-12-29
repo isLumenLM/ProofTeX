@@ -463,8 +463,7 @@ async function pickVersion(sha) {
 
 function toggleVersions(on = $("ver-menu").hidden) {
   const menu = $("ver-menu"), head = git()?.head;
-  menu.hidden = !on;
-  $("btn-versions").setAttribute("aria-expanded", String(on));
+  unfold(menu, $("btn-versions"), on);
   if (!on) return;
   const b = $("btn-versions").getBoundingClientRect();
   menu.style.right = `${Math.max(8, Math.min(window.innerWidth - b.right, window.innerWidth - menu.offsetWidth - 8))}px`;
@@ -3770,8 +3769,7 @@ const isSoon = (n) => n >= 0 && n <= 7;
 const yours = (p) => [p.review && `${p.review} 条等你确认`, p.answered && `${p.answered} 条 AI 已回复`, p.failed && "编译失败"].filter(Boolean);
 
 function togglePapers(on = $("paper-menu").hidden) {
-  $("paper-menu").hidden = !on;
-  $("btn-project").setAttribute("aria-expanded", String(on));
+  unfold($("paper-menu"), $("btn-project"), on);
   if (!on) return;
   toggleMenu(false);
   toggleVersions(false);
@@ -4101,9 +4099,16 @@ function applyTheme() {
   for (const b of document.querySelectorAll("[data-theme-set]")) b.setAttribute("aria-pressed", String(b.dataset.themeSet === t));
 }
 
+/** 展开或收起一个菜单。收起时焦点回到打开它的按钮：接着打开的弹窗关掉后，也回到那里。 */
+function unfold(menu, button, on) {
+  const inside = !on && menu.contains(document.activeElement);
+  menu.hidden = !on;
+  button.setAttribute("aria-expanded", String(on));
+  if (inside) button.focus({ preventScroll: true, focusVisible: false });
+}
+
 function toggleMenu(on = $("more-menu").hidden) {
-  $("more-menu").hidden = !on;
-  $("btn-more").setAttribute("aria-expanded", String(on));
+  unfold($("more-menu"), $("btn-more"), on);
   if (on) $("more-menu").querySelector("button:not(:disabled)")?.focus({ focusVisible: false });
 }
 
@@ -4191,7 +4196,7 @@ function onKey(ev) {
     return;
   }
   if (ev.key === "Escape") {
-    if (!$("paper-menu").hidden) { togglePapers(false); $("btn-project").focus(); } else if (!$("ver-menu").hidden) { toggleVersions(false); $("btn-versions").focus(); } else if (!$("more-menu").hidden) { toggleMenu(false); $("btn-more").focus(); } else if (!$("commit-form").hidden) $("commit-form").hidden = true;
+    if (!$("paper-menu").hidden) { togglePapers(false); $("btn-project").focus(); } else if (!$("ver-menu").hidden) { toggleVersions(false); $("btn-versions").focus(); } else if (!$("more-menu").hidden) { toggleMenu(false); $("btn-more").focus(); } else if (!$("commit-form").hidden) { $("commit-form").hidden = true; $("btn-commit").focus(); }
     else if (!$("find-bar").hidden) closeFind();
     else if (!$("chg-pop").hidden) hideChangePop();
     else if (ui.draft) dismissComposer();
@@ -4270,7 +4275,7 @@ on("ver-list", "keydown", (ev) => {
 for (const id of ["btw-base", "btw-head"]) on(id, "change", () => showBetween().catch(fail));
 on("btn-commit", "click", openCommitForm);
 on("commit-form", "submit", submitCommit);
-on("commit-cancel", "click", () => { $("commit-form").hidden = true; });
+on("commit-cancel", "click", () => { $("commit-form").hidden = true; $("btn-commit").focus({ focusVisible: false }); });
 on("btn-git-init", "click", gitInit);
 on("show-closed", "change", () => { renderLists(); renderOverlays(); });
 on("btn-project", "click", () => (ui.state?.project ? togglePapers() : openProjectDialog().catch(projectError)));
@@ -4345,6 +4350,14 @@ on("general-form", "submit", saveGeneral);
 submitKeys($("general-body"), saveGeneral, () => { $("general-form").hidden = true; });
 on("btn-close-all", "click", () => closeAll().catch(fail));
 on("btn-more", "click", () => toggleMenu());
+on("more-menu", "keydown", (ev) => {
+  const all = [...$("more-menu").querySelectorAll("button:not(:disabled)")].filter((b) => b.offsetWidth), i = all.indexOf(document.activeElement);
+  const to = { ArrowDown: i + 1, ArrowRight: i + 1, ArrowUp: i - 1, ArrowLeft: i - 1, Home: 0, End: -1 }[ev.key];
+  if (to === undefined) return;
+  ev.preventDefault();
+  ev.stopPropagation(); // 不然论文会跟着滚
+  all.at(to % all.length).focus();
+});
 on("m-settings", "click", () => { toggleMenu(false); openSettings().catch(fail); });
 on("m-review", "click", () => { toggleMenu(false); openReviewDialog(); });
 for (const [id, only] of [["rv-all", false], ["rv-only", true]]) on(id, "click", () => { ui.reviewOnly = only; ui.active = null; redraw(); });

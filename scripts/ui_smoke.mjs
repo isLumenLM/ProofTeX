@@ -839,6 +839,17 @@ async function part4() {
   await cdp.click('[data-theme-set="dark"]');
   await sleep(300);
   await cdp.shot("09b-dark");
+  const focused = () => cdp.eval(`document.activeElement.id || document.activeElement.textContent.trim()`);
+  const press = async (k, vk, text) => { await cdp.send("Input.dispatchKeyEvent", { type: text ? "keyDown" : "rawKeyDown", key: k, code: k, windowsVirtualKeyCode: vk, ...(text ? { text } : {}) }); await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: k, code: k, windowsVirtualKeyCode: vk }); await sleep(80); };
+  await cdp.eval(`document.getElementById("m-settings").focus()`);
+  const trail = [];
+  for (const [k, vk] of [["ArrowDown", 40], ["ArrowUp", 38], ["ArrowUp", 38], ["Home", 36]]) { await press(k, vk); trail.push(await focused()); }
+  await cdp.eval(`document.getElementById("m-keys").focus()`);
+  await press("Enter", 13, "\r");
+  await cdp.waitFor(`document.getElementById("keys-dialog").open`, 3000, "用键盘打开快捷键说明");
+  await press("Escape", 27);
+  trail.push(await focused());
+  check(trail[0] === "m-download" && trail[1] === "m-settings" && !/viewer|m-settings/.test(trail[2]) && trail[3] === "m-settings" && trail[4] === "btn-more", "只用键盘：菜单里上下键逐项走，弹窗关掉后回到打开它的按钮", trail);
   await cdp.click('[data-theme-set="light"]');
   await cdp.eval(`document.getElementById("more-menu").hidden = true`);
   const overlap = `(() => { const r = [...document.querySelectorAll("header button, header select")].filter((x) => x.offsetWidth).map((x) => x.getBoundingClientRect()).sort((a, b) => a.left - b.left); return r.some((x, i) => i && x.left < r[i - 1].right - 1); })()`;
