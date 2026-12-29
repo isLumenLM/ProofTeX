@@ -737,10 +737,13 @@ dialog p.where { margin-top: 6px; }
 button.primary.danger { background: #a02c21; color: #fff; }
 button.primary.danger:hover:not(:disabled) { background: #862219; }
 /* 三线表 */
-#keys-list, #papers-table { border-top: 1.5px solid var(--text); border-bottom: 1.5px solid var(--text); }
-#keys-dialog { width: min(720px, calc(100vw - 24px)); }
-#keys-list { display: grid; grid-template-columns: max-content 1fr; gap: 9px 24px; align-items: baseline; margin: 10px 0 0; padding: 14px 4px; }
-#keys-list dd { margin: 0; color: var(--muted); }
+#papers-table { border-top: 1.5px solid var(--text); border-bottom: 1.5px solid var(--text); }
+#keys-dialog { width: min(1060px, calc(100vw - 24px)); max-height: 92vh; }
+#keys-list { columns: 2 400px; column-gap: 48px; margin-top: 6px; }
+#keys-list section { break-inside: avoid; margin: 0 0 22px; }
+#keys-list h3 { margin: 0; padding-bottom: 5px; border-bottom: 1px solid var(--text); }
+#keys-list dl { display: grid; grid-template-columns: 9.8em 1fr; gap: 8px 14px; align-items: baseline; margin: 10px 0 0; }
+#keys-list dt { white-space: nowrap; } #keys-list dd { margin: 0; color: var(--muted); }
 #papers-dialog { width: min(1120px, calc(100vw - 24px)); }
 #papers-table { width: 100%; margin-top: 14px; border-collapse: separate; border-spacing: 0; line-height: 1.55; }
 #papers-table tr, .w-sheet tr { position: relative; }
@@ -815,7 +818,7 @@ button.primary.danger:hover:not(:disabled) { background: #862219; }
 .w-sheet ins { color: #1a6646; text-decoration-thickness: 1.5px; text-underline-offset: .22em; animation: w-in .4s 1.7s backwards; }
 .w-sheet table { width: 78%; margin: 1.9em auto 0; border-collapse: separate; border-spacing: 0; border-bottom: 1.5px solid; text-align: center; hyphens: none; }
 .w-sheet caption { padding-bottom: .5em; white-space: nowrap; }
-.w-sheet th { padding: .25em 0; font-weight: 400; } .w-sheet tr:first-child::before { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 1.5px; background: currentColor; } .w-sheet td { padding: .12em 0; } .w-sheet tr:nth-child(2) td { padding-top: .35em; } .w-sheet tr:last-child td { padding-bottom: .35em; }
+.w-sheet th { padding: .25em 0; font-weight: 400; } .w-sheet tr:first-child::after { top: 0; height: auto; background: none; border: solid; border-width: 1.5px 0 1px; } /* 不能用 ::before：它会占掉第一格，整行错开一列 */ .w-sheet td { padding: .12em 0; } .w-sheet tr:nth-child(2) td { padding-top: .35em; } .w-sheet tr:last-child td { padding-bottom: .35em; }
 .w-sheet :is(th, td):first-child { padding-left: .5em; text-align: left; }
 .w-sheet .seal { display: block; width: 2.9em; height: 2.9em; margin: 2em 0 0 auto; animation: stamp .4s 2.3s cubic-bezier(.3, 0, .2, 1) backwards; }
 /* 不设 top：便签与被批注的那一行同高 */

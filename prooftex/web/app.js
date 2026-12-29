@@ -3825,7 +3825,8 @@ async function loadModels(k, refresh = false) {
   const p = picks[k], seq = ++p.seq, say = (...n) => $(p.state).replaceChildren(...n);
   const again = (text) => el("button", { type: "button", class: "link", text, onclick: () => loadModels(k, true) });
   say();
-  if (k === "agent" ? !$("tr-agent-id").value : !$("tr-url").value.trim()) return;
+  if (k === "agent" && !$("tr-agent-id").value) return say(trSet.agents.length ? "选好工具后，列出它能用的模型" : "");
+  if (k === "api" && !$("tr-url").value.trim()) return say("填好地址和密钥后，自动读取模型列表");
   if (k === "api" && !hasKey()) return say("填好密钥后自动读取模型列表");
   say(el("span", { class: "spinner" }), "正在读取模型列表");
   try {

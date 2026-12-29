@@ -302,7 +302,8 @@ export function runOf(links, i) {
 
 /** 行末的连字符是单词本来就有的（state-of-the-art），还是排版时断开的。TeX 不在已有连字符的单词里另外断开；其余的看别处有没有连着写。 */
 function compound(text, next, lines) {
-  const a = /[A-Za-z][A-Za-z-]*-$/.exec(text)[0], b = /^[a-z][A-Za-z-]*/.exec(next)[0];
+  const a = /[A-Za-z][A-Za-z-]*-$/.exec(text)[0], b = /^[A-Za-z0-9][A-Za-z0-9-]*/.exec(next)[0];
+  if (!/^[a-z]/.test(b)) return /^\d/.test(b) || !lines.some((l) => new RegExp(`(?<![A-Za-z])${a.slice(0, -1)}${b}(?![A-Za-z])`).test(l.text)); // Cauchy-Schwarz、ResNet-50；ProofTeX 这样的词别处会连着写
   if (/[A-Za-z]-./.test(a) || /-[A-Za-z]/.test(b)) return true;
   const whole = new RegExp(`(?<![A-Za-z-])${a}${b}(?![A-Za-z])`, "i");
   return lines.some((l) => l.text.includes("-") && whole.test(l.text));
@@ -315,7 +316,7 @@ function joinLines(lines, run, links) {
   const space = () => { if (text && !/\s$/.test(text)) { text += " "; src.push(null); } };
   for (const n of run) {
     const t = lines[n].text;
-    if (/[A-Za-z]-$/.test(text) && /^[a-z]/.test(t)) { if (!compound(text, t, lines)) { text = text.slice(0, -1); src.pop(); } } // 行末断开的单词
+    if (/[A-Za-z]-$/.test(text) && /^[A-Za-z0-9]/.test(t)) { if (!compound(text, t, lines)) { text = text.slice(0, -1); src.pop(); } } // 行末断开的单词
     else if (!(/[㐀-鿿，。；：、（）]$/.test(text) && /^[㐀-鿿，。；：、（）]/.test(t))) space();
     from.set(n, text.length);
     const label = n === run[0] && BULLET.exec(t)?.[0].length || 0; // 列表符号不是源码里的文字
@@ -401,7 +402,7 @@ export function paragraphs(lines, kind = () => false, links = linkLines(lines, k
         if (run.length === 1 && n.x1 < l.x1 - l.h * 3 && Math.abs((n.x0 + n.x1) / 2 - (l.x0 + l.x1) / 2) > l.h && Math.abs(n.x0 - l.x0) > l.h) break;
         run.push(j);
       }
-      return push(run, clean(run.map((n) => lines[n].text).join(" ").replace(/([A-Za-z-]+)- (?=([a-z][A-Za-z-]*))/g, (m, a, b) => (compound(`${a}-`, b, lines) ? `${a}-` : a))));
+      return push(run, clean(run.map((n) => lines[n].text).join(" ").replace(/([A-Za-z-]+)- (?=([A-Za-z0-9][A-Za-z0-9-]*))/g, (m, a, b) => (compound(`${a}-`, b, lines) ? `${a}-` : a))));
     }
     if (target.has(i)) return;
     const run = [i];

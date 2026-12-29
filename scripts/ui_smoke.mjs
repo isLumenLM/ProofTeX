@@ -1328,6 +1328,8 @@ out.close()`, path.join(REPO, "prooftex", "sample"), zipPath], { encoding: "utf-
   await cdp.waitFor(`document.getElementById("welcome") && !document.getElementById("welcome").hidden && !document.getElementById("w-sample").hidden`, 10000, "欢迎页");
   await sleep(2500);
   await cdp.shot("13-welcome");
+  const cols = await cdp.eval(`[...document.querySelectorAll(".w-sheet tr")].map((r) => [...r.cells].map((c) => { const b = c.getBoundingClientRect(); return Math.round(b.left + b.width / 2); }))`);
+  check(cols.length === 3 && cols.every((r) => r.length === 3 && r.every((x, i) => Math.abs(x - cols[0][i]) < 2)), "欢迎页的示例表格，表头和数字对齐", cols);
   check(await cdp.eval(`document.querySelector("main").hidden`), "没有打开稿件时显示欢迎页");
 
   step("有脚本没能载入");

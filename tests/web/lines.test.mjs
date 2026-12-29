@@ -218,6 +218,9 @@ test("行末的连字符：单词本来就有的保留，排版时断开的去�
   assert.equal(pick([row("We beat the state-of-", 100), row("the-art baseline here.", 112)], 0), "We beat the state-of-the-art baseline here.");
   assert.equal(pick([row("We tune hyper-", 100), row("parameters by hand. The hyper-parameters matter.", 112)], 0), "We tune hyper-parameters by hand.");
   assert.equal(pick([row("We tune hyper-", 100), row("parameters by hand.", 112)], 0), "We tune hyperparameters by hand.");
+  assert.equal(pick([row("By the Cauchy-", 100), row("Schwarz inequality it holds.", 112)], 0), "By the Cauchy-Schwarz inequality it holds.");
+  assert.equal(pick([row("We compare with ResNet-", 100), row("50 on both sets.", 112)], 0), "We compare with ResNet-50 on both sets.");
+  assert.equal(pick([row("ProofTeX is small and Proof-", 100), row("TeX is fast.", 112)], 0), "ProofTeX is small and ProofTeX is fast.");
 });
 
 test("折行恰好以破折号开头：不是列表", () => {

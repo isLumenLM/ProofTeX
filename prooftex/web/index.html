@@ -305,28 +305,38 @@
 
   <dialog id="keys-dialog" aria-labelledby="keys-title">
     <div class="dlg-head"><h2 tabindex="-1" autofocus id="keys-title">快捷键和鼠标操作</h2><button type="button" class="quiet icon" data-close aria-label="关闭"><svg class="i"><use href="#i-close"/></svg></button></div>
-    <dl id="keys-list">
-      <dt>选中文字</dt><dd>写批注；双击可选一个词</dd>
-      <dt>行首的 <kbd>+</kbd></dt><dd>批注鼠标停过的那一句；从页边直接点，取这一行所在的整句</dd>
-      <dt>指向图、表、公式</dt><dd>批注整体</dd>
-      <dt><kbd>Alt</kbd> 加拖动</dt><dd>框选任意区域写批注</dd>
-      <dt><kbd>G</kbd></dt><dd>对整篇稿件写批注</dd>
-      <dt>引用、图表公式、章节号</dt><dd>指着看一眼，点一下过去；<kbd>Alt</kbd> <kbd>←</kbd> 或鼠标后退键回到刚才的位置</dd>
-      <dt><kbd>空格</kbd> <kbd>PgDn</kbd> <kbd>PgUp</kbd></dt><dd>往下、往上翻；<kbd>←</kbd> <kbd>→</kbd> 整页翻，<kbd>Home</kbd> <kbd>End</kbd> 到开头、末尾</dd>
-      <dt><kbd>J</kbd> <kbd>K</kbd></dt><dd>往下、往上逐处看批注和修改；右侧开着时，只看列表里的这一种</dd>
-      <dt><kbd>A</kbd> <kbd>R</kbd> <kbd>E</kbd> <kbd>Del</kbd></dt><dd>确认、回复、编辑、删除选中的批注</dd>
-      <dt><kbd>A</kbd> <kbd>R</kbd> <kbd>C</kbd></dt><dd>保留、撤回、评论选中的修改</dd>
-      <dt><kbd>Ctrl</kbd> <kbd>Z</kbd></dt><dd>撤销刚才的解决、删除、保留或撤回，可以连着按；刚写好的批注收回来接着写</dd>
-      <dt><kbd>Ctrl</kbd> <kbd>Enter</kbd></dt><dd>保存正在写的内容；在弹窗里是确定</dd>
-      <dt><kbd>Ctrl</kbd> <kbd>S</kbd></dt><dd>编译</dd>
-      <dt><kbd>Ctrl</kbd> <kbd>F</kbd></dt><dd>在论文中查找；先选中字再按，就找它；<kbd>F3</kbd> 找下一处</dd>
-      <dt><kbd>+</kbd> <kbd>-</kbd> <kbd>0</kbd></dt><dd>放大、缩小、适合宽度；也可按住 Ctrl 滚动滚轮</dd>
-      <dt>右侧“译文”</dt><dd>点一句（在 PDF 上点也行），译这一句或整段；<kbd>←</kbd> <kbd>→</kbd> 换句子</dd>
-      <dt>顶栏的批注、译文、修订</dt><dd>分别显示或隐藏；打开“译文”后，点论文里的一句就能在页边翻译</dd>
-      <dt><kbd>[</kbd> <kbd>\</kbd></dt><dd>显示或隐藏左侧的章节、右侧栏；拖动两栏的边线可以调整宽度</dd>
-      <dt><kbd>P</kbd></dt><dd>切换稿件；<kbd>↑</kbd> <kbd>↓</kbd> 选择，<kbd>Enter</kbd> 打开</dd>
-      <dt><kbd>Esc</kbd></dt><dd>关闭当前弹出的内容</dd>
-    </dl>
+    <div id="keys-list">
+      <section><h3>写批注</h3><dl>
+        <dt>选中文字</dt><dd>写批注；双击选一个词</dd>
+        <dt>行首的 <kbd>+</kbd></dt><dd>批注鼠标停过的那一句，或这一行所在的整句</dd>
+        <dt>指着图、表、公式</dt><dd>批注整个图、表或公式</dd>
+        <dt><kbd>Alt</kbd> 加拖动</dt><dd>框选任意区域</dd>
+        <dt><kbd>G</kbd></dt><dd>对整篇稿件写批注</dd>
+        <dt><kbd>Ctrl</kbd> <kbd>Enter</kbd></dt><dd>保存正在写的内容；在弹窗里是确定</dd>
+      </dl></section>
+      <section><h3>逐处处理</h3><dl>
+        <dt><kbd>J</kbd> <kbd>K</kbd></dt><dd>下一处、上一处；右侧开着时，只看那边的一种</dd>
+        <dt><kbd>A</kbd> <kbd>R</kbd> <kbd>C</kbd></dt><dd>保留、撤回、评论选中的修改</dd>
+        <dt><kbd>A</kbd> <kbd>R</kbd> <kbd>E</kbd> <kbd>Del</kbd></dt><dd>解决、回复、编辑、删除选中的批注</dd>
+        <dt><kbd>Ctrl</kbd> <kbd>Z</kbd></dt><dd>撤销，可以连着按；刚写好的批注收回来接着写</dd>
+      </dl></section>
+      <section><h3>读论文</h3><dl>
+        <dt>指着编号</dt><dd>看一眼引用、图表或章节的内容，点一下过去</dd>
+        <dt><kbd>Alt</kbd> <kbd>←</kbd></dt><dd>回到跳转之前的位置；鼠标的后退键也行</dd>
+        <dt><kbd>空格</kbd> <kbd>PgDn</kbd> <kbd>PgUp</kbd></dt><dd>往下、往上翻</dd>
+        <dt><kbd>←</kbd> <kbd>→</kbd></dt><dd>整页翻</dd>
+        <dt><kbd>Home</kbd> <kbd>End</kbd></dt><dd>到开头、末尾</dd>
+        <dt><kbd>Ctrl</kbd> <kbd>F</kbd></dt><dd>查找；先选中字再按，就找它。<kbd>F3</kbd> 找下一处</dd>
+        <dt><kbd>+</kbd> <kbd>-</kbd> <kbd>0</kbd></dt><dd>放大、缩小、适合宽度；也可按住 Ctrl 滚动滚轮</dd>
+      </dl></section>
+      <section><h3>界面和稿件</h3><dl>
+        <dt><kbd>[</kbd> <kbd>\</kbd></dt><dd>显示或隐藏左侧的目录、右侧栏；拖动边线调整宽度</dd>
+        <dt>右侧“译文”</dt><dd>点一句，译这一句或整段；<kbd>←</kbd> <kbd>→</kbd> 换句子</dd>
+        <dt><kbd>Ctrl</kbd> <kbd>S</kbd></dt><dd>编译</dd>
+        <dt><kbd>P</kbd></dt><dd>切换稿件；<kbd>↑</kbd> <kbd>↓</kbd> 选择，<kbd>Enter</kbd> 打开</dd>
+        <dt><kbd>Esc</kbd></dt><dd>关闭当前弹出的内容</dd>
+      </dl></section>
+    </div>
   </dialog>
 
   <dialog id="tr-dialog" aria-labelledby="tr-title">
