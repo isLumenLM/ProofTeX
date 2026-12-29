@@ -3,6 +3,7 @@
    颜色各管一件事：藤黄是批注，石绿和朱砂是增删，花青是可以操作的和 AI 说的；朱印只盖在定稿和校完的地方。 */
 @font-face { font-family: "ProofTeX CM"; src: url("vendor/fonts/cm.woff2") format("woff2"); font-display: block; size-adjust: 104%; }
 @font-face { font-family: "ProofTeX CM"; font-style: italic; src: url("vendor/fonts/cm-italic.woff2") format("woff2"); font-display: block; size-adjust: 104%; }
+@font-face { font-family: "ProofTeX Math"; src: url("vendor/fonts/cm-math.woff2") format("woff2"); font-display: block; size-adjust: 104%; } /* 只有 ≤ ∑ ∈ 这些符号，用到时才取 */
 @font-face { font-family: "ProofTeX Song"; src: url("vendor/fonts/song.woff2") format("woff2"); font-display: block; }
 @font-face { font-family: "ProofTeX Kai"; src: url("vendor/fonts/kai.woff2") format("woff2"); font-display: block; }
 :root {
@@ -17,8 +18,8 @@
   --cast: 0 0 0 .5px rgba(14, 44, 39, .2), 0 1px 2px rgba(14, 44, 39, .2), 0 12px 28px -6px rgba(14, 44, 39, .3);
   --cast-s: 0 0 0 .5px rgba(14, 44, 39, .22), 0 1px 3px rgba(14, 44, 39, .2);
   --thumb: rgba(18, 52, 46, .32);
-  --song: "ProofTeX CM", "ProofTeX Song", "Songti SC", "Noto Serif CJK SC", SimSun, serif;
-  --kai: "ProofTeX Kai", KaiTi, STKaiti, "Kaiti SC", "AR PL UKai CN", serif;
+  --song: "ProofTeX CM", "ProofTeX Math", "ProofTeX Song", "Songti SC", "Noto Serif CJK SC", SimSun, serif;
+  --kai: "ProofTeX Kai", "ProofTeX Math", KaiTi, STKaiti, "Kaiti SC", "AR PL UKai CN", serif;
   --sans: "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", system-ui, sans-serif;
   --mono: "Cascadia Mono", Consolas, "SF Mono", Menlo, "Microsoft YaHei UI", monospace;
   --ease: cubic-bezier(.2, .75, .25, 1);
@@ -531,6 +532,7 @@ textarea[data-draft^="reply:"] { min-height: 0 !important; }
 .diff del { color: var(--del); text-decoration-thickness: 1.25px; }
 .diff ins { color: var(--ins); text-decoration-thickness: 1.25px; text-underline-offset: 4px; }
 .diff del + ins, .diff ins + del { margin-left: 3px; }
+.diff :is(sup, sub), .facts :is(sup, sub) { font-size: .72em; line-height: 0; }
 .diff .cell { display: inline-block; height: 1.05em; margin: 0 .3em; border-left: 1px solid var(--line); vertical-align: -.16em; } /* 表格两格之间 */
 .rv-from { margin-top: 5px; font: 14.5px/1.5 var(--song); color: var(--muted); } .balloon .rv-from { margin-top: 0; }
 .rv-head { margin: 0 20px; padding: 20px 0 6px; border-bottom: 1px solid var(--line); font: 18px/1.5 var(--song); }

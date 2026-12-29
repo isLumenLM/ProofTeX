@@ -24,6 +24,6 @@ Liberation 字体是独立的数据文件，只在 PDF 没有嵌入字体时用�
 
 | 文件 | 原字体 | 许可证 |
 | --- | --- | --- |
-| `cm.woff2`、`cm-italic.woff2` | New Computer Modern，Antonis Tsolomitis | GUST Font License（LPPL 1.3c），见 `GUST-FONT-LICENSE.txt` |
+| `cm.woff2`、`cm-italic.woff2`、`cm-math.woff2` | New Computer Modern，Antonis Tsolomitis | GUST Font License（LPPL 1.3c），见 `GUST-FONT-LICENSE.txt` |
 | `song.woff2` | Noto Serif SC，Adobe、Google | SIL OFL 1.1，见 `OFL-NotoSerifSC.txt` |
 | `kai.woff2` | 霞鹜文楷 屏幕阅读版（LXGW WenKai Screen），LXGW；基于 Klee One，Fontworks | SIL OFL 1.1，见 `OFL-LXGWWenKai.txt` |

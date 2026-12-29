@@ -2,7 +2,7 @@
 
 只有更换字体或字符范围时才需要运行，平时用不到。需要 fonttools 和 brotli：
 
-    python scripts/make_fonts.py --song NotoSerifSC-VF.ttf --kai LXGWWenKaiScreen.ttf --cm NewCM10-Book.otf --cm-italic NewCM10-BookItalic.otf
+    python scripts/make_fonts.py --song NotoSerifSC-VF.ttf --kai LXGWWenKaiScreen.ttf --cm NewCM10-Book.otf --cm-italic NewCM10-BookItalic.otf --cm-math NewCMMath-Book.otf
 
 来源和许可证见 prooftex/web/vendor/fonts/VENDOR.md。
 """
@@ -37,6 +37,8 @@ PUNCT = set(range(0x2010, 0x2028)) | {0x2030, 0x2032, 0x2033, 0x2039, 0x203A, 0x
 ACCENT = set(range(0x300, 0x305)) | {0x306, 0x307, 0x308, 0x30A, 0x30B, 0x30C, 0x327, 0x338, 0x20D7}  # 叠在字母上的横线、尖角、点等，公式里的 c̄、x̂ 要用
 GREEK = set(range(0x391, 0x3CA)) | {0x3D1, 0x3D5, 0x3D6, 0x3F1, 0x3F5}
 MATH = {0x2102, 0x210B, 0x2110, 0x2112, 0x2115, 0x211D, 0x2124} | set(range(0x2200, 0x2270)) | {0x2282, 0x2283, 0x2286, 0x2287, 0x2295, 0x2297, 0x22A2, 0x22A4, 0x22A5, 0x22C5, 0x2308, 0x2309, 0x230A, 0x230B, 0x27E8, 0x27E9, 0x25A1, 0x25CB, 0x25CF, 0x2713}
+# 正文字体里没有的数学符号，从同一套字体的数学版里取
+SIGNS = (MATH | set(map(ord, "ϑ⇐⇒⇔↦↔⋯⋮⋱ℓℏℚℙ𝔼𝟙⊙⊂⊆⊄⋆⋂⋃⟂≔‖"))) - {0x2212, 0x221E, 0x22C5, 0x25CB, 0x25CF, 0x25A1, 0x2713}
 
 
 def make(src: str, name: str, chars: set[int], out: str, weight: int | None = None, features=("ccmp", "kern", "liga", "mark", "mkmk", "onum", "lnum", "tnum", "pnum", "smcp")) -> None:
@@ -63,7 +65,7 @@ def make(src: str, name: str, chars: set[int], out: str, weight: int | None = No
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    for x in ("song", "kai", "cm", "cm-italic"):
+    for x in ("song", "kai", "cm", "cm-italic", "cm-math"):
         ap.add_argument(f"--{x}")
     ap.add_argument("--song-weight", type=int, default=500)
     ap.add_argument("--out", type=Path)
@@ -73,6 +75,8 @@ if __name__ == "__main__":
         make(a.cm, "ProofTeX CM", LATIN | PUNCT | GREEK | MATH | ACCENT, "cm.woff2")
     if a.cm_italic:
         make(a.cm_italic, "ProofTeX CM Italic", LATIN | PUNCT | GREEK | ACCENT, "cm-italic.woff2")
+    if a.cm_math:
+        make(a.cm_math, "ProofTeX CM Math", SIGNS, "cm-math.woff2", features=())
     if a.song:
         make(a.song, "ProofTeX Song", CJK, "song.woff2", a.song_weight)
     if a.kai:

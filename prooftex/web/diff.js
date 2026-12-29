@@ -1,5 +1,5 @@
 // 词级差异（纯函数，可在 Node 中测试）。中文按单字切分，英文按单词，小数和千分位数字算一个词，空白与标点单独成词。
-const TOKEN = /\s+|[㐀-鿿豈-﫿]|\d{1,3}(?:,\d{3})+(?:\.\d+)?(?!\d)|\d+\.\d+|[A-Za-z0-9_]+|\\[A-Za-z]+|[^\sA-Za-z0-9_㐀-鿿]/g;
+const TOKEN = /\s+|(?:[\ue010\ue011](?:[\ud800-\udbff][^]|[^]))+|[㐀-鿿豈-﫿]|\d{1,3}(?:,\d{3})+(?:\.\d+)?(?!\d)|\d+\.\d+|[A-Za-z0-9_]+|\\[A-Za-z]+|[^\sA-Za-z0-9_㐀-鿿]/g;
 const MAX_CELLS = 4_000_000; // 超过则退化为整段替换，避免卡住界面
 
 export function tokenize(text) {
@@ -40,7 +40,7 @@ export function wordDiff(oldText, newText) {
 
 /** 给人看的对比：改得很碎的地方连成一片，整段划掉、整段新增，不让几个没变的词夹在中间。表格各格之间不连。 */
 export function readableDiff(oldText, newText) {
-  const size = (s) => [...s.trim()].reduce((n, c) => n + (c > "\u2e7f" ? 2 : 1), 0), out = [{ del: "", ins: "" }]; // 改动和没变的文字交替：{ del, ins }、文字、{ del, ins }…
+  const size = (s) => [...s.replace(/[\ue010\ue011]/g, "").trim()].reduce((n, c) => n + (c > "\u2e7f" ? 2 : 1), 0), out = [{ del: "", ins: "" }]; // 改动和没变的文字交替：{ del, ins }、文字、{ del, ins }…
   for (const p of wordDiff(oldText, newText)) {
     if (p.op === "eq") out.push(p.text, { del: "", ins: "" });
     else out.at(-1)[p.op] += p.text;
@@ -76,10 +76,9 @@ const KEEP = /\\(?:url|path|includegraphics|input|include|bibliography|bibliogra
 const pairs = (s) => Object.fromEntries(s.trim().split(/\s+/).map((x) => [x.slice(0, x.indexOf(":")), x.slice(x.indexOf(":") + 1)]));
 const SIGNS = pairs(`alpha:α beta:β gamma:γ delta:δ epsilon:ε varepsilon:ε zeta:ζ eta:η theta:θ vartheta:ϑ iota:ι kappa:κ lambda:λ mu:μ nu:ν xi:ξ pi:π rho:ρ sigma:σ tau:τ upsilon:υ phi:φ varphi:φ chi:χ psi:ψ omega:ω
   Gamma:Γ Delta:Δ Theta:Θ Lambda:Λ Xi:Ξ Pi:Π Sigma:Σ Phi:Φ Psi:Ψ Omega:Ω times:× cdot:· pm:± mp:∓ div:÷ leq:≤ le:≤ geq:≥ ge:≥ neq:≠ ne:≠ approx:≈ sim:∼ equiv:≡ propto:∝ ll:≪ gg:≫ in:∈ notin:∉ subset:⊂ subseteq:⊆ cup:∪ cap:∩
-  sum:∑ prod:∏ int:∫ infty:∞ partial:∂ nabla:∇ forall:∀ exists:∃ to:→ rightarrow:→ leftarrow:← Rightarrow:⇒ mapsto:↦ ldots:… dots:… cdots:⋯ mid:| ell:ℓ top:⊤ langle:⟨ rangle:⟩ odot:⊙ otimes:⊗ oplus:⊕ circ:∘ star:⋆ lVert:‖ rVert:‖ lvert:| rvert:|
+  sum:∑ prod:∏ int:∫ infty:∞ partial:∂ nabla:∇ forall:∀ exists:∃ to:→ rightarrow:→ leftarrow:← Rightarrow:⇒ mapsto:↦ ldots:… dots:… cdots:⋯ mid:| iff:⇔ ell:ℓ top:⊤ langle:⟨ rangle:⟩ odot:⊙ otimes:⊗ oplus:⊕ circ:∘ star:⋆ lVert:‖ rVert:‖ lvert:| rvert:|
   log:log ln:ln exp:exp sin:sin cos:cos tan:tan max:max min:min arg:arg sup:sup inf:inf lim:lim det:det argmax:argmax argmin:argmin quad:\u2003 qquad:\u2003`);
 const SIGN = new RegExp(`\\\\(${Object.keys(SIGNS).join("|")})(?![A-Za-z])`, "g");
-const UP = pairs("0:⁰ 1:¹ 2:² 3:³ 4:⁴ 5:⁵ 6:⁶ 7:⁷ 8:⁸ 9:⁹ +:⁺ -:⁻ =:⁼ (:⁽ ):⁾ n:ⁿ i:ⁱ ⊤:ᵀ T:ᵀ N:ᴺ M:ᴹ K:ᴷ d:ᵈ k:ᵏ m:ᵐ t:ᵗ x:ˣ p:ᵖ"), DOWN = pairs("0:₀ 1:₁ 2:₂ 3:₃ 4:₄ 5:₅ 6:₆ 7:₇ 8:₈ 9:₉ +:₊ -:₋ =:₌ (:₍ ):₎ i:ᵢ j:ⱼ n:ₙ k:ₖ m:ₘ t:ₜ x:ₓ");
 const BOARD = pairs("R:ℝ N:ℕ Z:ℤ Q:ℚ C:ℂ P:ℙ E:𝔼"), MARK = pairs("hat:\u0302 widehat:\u0302 bar:\u0304 overline:\u0304 tilde:\u0303 widetilde:\u0303 vec:\u20d7 dot:\u0307");
 
 /** 命令的一个参数：花括号里的，或紧跟着的一个字。没写完的（片段在这里截断）取到末尾。返回 [内容, 之后的位置]。 */
@@ -105,18 +104,31 @@ function swap(s, rx, n, write) {
   return s;
 }
 
-const script = (map, mark) => (_, a, b) => { const x = (a ?? b).trim(), all = [...x]; return all.every((c) => map[c]) ? all.map((c) => map[c]).join("") : all.length > 1 ? `${mark}(${x})` : mark + x; };
+/** 上下标：每个字前面放一个记号（\ue010 上，\ue011 下），对比时跟着字走，画出来时由 scripts 认。 */
+const script = (sign) => (_, a, b) => [...(a ?? b).trim().replace(/\ue010/g, "^").replace(/\ue011/g, "_").replace(/\ue002/g, "").replace(/-/g, "−").replace(/\s+/g, " ")].map((c) => sign + c).join("");
+/** 一段文字里哪些字是上标、哪些是下标：[{ at: "" | "sup" | "sub", text }]。 */
+export function scripts(s) {
+  const out = [];
+  for (const [, sign, c, plain] of s.matchAll(/([\ue010\ue011])(\P{Co}?)|(\P{Co}+)/gu)) {
+    const at = !sign ? "" : sign === "\ue010" ? "sup" : "sub", text = plain ?? c;
+    if (text && out.at(-1)?.at === at) out.at(-1).text += text;
+    else if (text) out.push({ at, text });
+  }
+  return out;
+}
 const around = (x) => (/^[\w.∑∏√θλ-ωΑ-Ω]*$/.test(x.trim()) ? x.trim() : `(${x.trim()})`);
 
-/** 公式里的命令换成符号，上下标尽量写成小字。 */
+/** 公式里的命令换成符号，上下标做上记号（见 scripts）。 */
 export function plainMath(s) {
   let t = s.replace(/\\(?:left|right|[bB]igg?[lr]?|displaystyle|limits|nolimits)(?![A-Za-z])\s?/g, "").replace(SIGN, (_, x) => SIGNS[x]).replace(/\\\|/g, "‖").replace(/\\[!;:]/g, "").replace(/\{,\}/g, ",");
   t = swap(t, /\\mathbb(?![A-Za-z])/, 1, (_, x) => BOARD[x.trim()] || x);
-  t = swap(t, /\\(?:math(?:cal|bf|rm|it|sf|tt|scr|frak)|boldsymbol|bm|operatorname\*?|mbox)(?![A-Za-z])/, 1, (_, x) => x);
+  t = swap(t, /\\(?:math(?:cal|bf|rm|it|sf|tt|scr|frak)|boldsymbol|bm|operatorname\*?|mbox|text)(?![A-Za-z])/, 1, (_, x) => x);
   t = swap(t, /\\(hat|widehat|bar|overline|tilde|widetilde|vec|dot)(?![A-Za-z])/, 1, (m, x) => ([...x].length === 1 ? (x + MARK[m[1]]).normalize("NFC") : x));
-  t = swap(t, /\\[dt]?frac(?![A-Za-z])/, 2, (_, a, b) => `${around(a)}/${around(b)}`);
+  t = swap(t, /\\[dt]?frac(?![A-Za-z])/, 2, (_, a, b) => `${around(a)}/${around(b)}\ue002`);
   t = swap(t, /\\sqrt(?:\[[^\]]*\])?(?![A-Za-z])/, 1, (_, x) => `√${around(x)}`);
-  return t.replace(/\^(?:\{([^{}]*)\}|([^\s{}\\]))/g, script(UP, "^")).replace(/(?<!\\)_(?:\{([^{}]*)\}|([^\s{}\\]))/g, script(DOWN, "_")).replace(/(?<!\\)\$|\\[()[\]]/g, "");
+  t = t.replace(/(?<!\\)\$|\\[()[\]]/g, "");
+  for (let was; was !== t;) { was = t; t = t.replace(/(?<![\ue010\ue011])\^(?:\{([^{}\ue000]*)\}|([^\s{}\\\ue000]))/g, script("\ue010")).replace(/(?<![\\\ue010\ue011])_(?:\{([^{}\ue000]*)\}|([^\s{}\\\ue000]))/g, script("\ue011")); }
+  return t.replace(/\ue002(?=[^\s)\]},.;=+−-])/g, "\u2009").replace(/\ue002/g, "").replace(/\\([{}])/g, "$1"); // 分数后面紧跟着别的，隔开一点
 }
 
 function forReading(s, refs, labels, heads) {

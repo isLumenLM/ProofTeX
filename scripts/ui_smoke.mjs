@@ -55,6 +55,13 @@ function cli(...args) {
   try { return JSON.parse(r.stdout); } catch { throw new Error(`CLI 输出无法解析：${r.stdout}\n${r.stderr}`); }
 }
 
+/** 编译一次。编译不过时命令行也返回 ok，要看编译的状态；失败的原因直接写进测试结果。 */
+function compiles() {
+  const b = cli("build"), ok = b.build?.status === "ok";
+  if (!ok) console.log("编译没有通过", JSON.stringify(b).slice(0, 4000));
+  return ok;
+}
+
 function copySample(dest) {
   fs.cpSync(path.join(REPO, "prooftex", "sample"), dest, {
     recursive: true, filter: (src) => !/[\\/]build([\\/]|$)|\.log$/.test(path.relative(REPO, src)),
@@ -830,7 +837,7 @@ async function part4() {
   const ifile = path.join(PAPER, "sections", "intro.tex");
   check(cli("version", "init").ok, "准备稿件");
   fs.writeFileSync(ifile, fs.readFileSync(ifile, "utf-8").replace("Toy classifiers", "Compact classifiers"));
-  check(cli("version", "commit", "-m", "改用 Compact").ok && cli("build").ok, "准备第二版");
+  check(cli("version", "commit", "-m", "改用 Compact").ok && compiles(), "准备第二版");
   const { cdp } = await openPage();
   const { text } = cdp;
   const ai = (...a) => spawnSync(PY, ["-B", "-m", "prooftex", ...a, "--project", PAPER], { cwd: REPO, env, encoding: "utf-8" });
@@ -987,7 +994,7 @@ async function part4() {
 
 async function part2() {
   prepare();
-  check(cli("version", "init").ok && cli("build").ok, "准备第一份稿件");
+  check(cli("version", "init").ok && compiles(), "准备第一份稿件");
   const { server, cdp } = await openPage();
   step("打开没有 git 的稿件");
   const paper2 = path.join(WORK, "paper2");
@@ -1166,7 +1173,7 @@ async function part3() {
   const intro = path.join(PAPER, "sections", "intro.tex");
   const rows = Array.from({ length: 24 }, (_, i) => `Observation ${i + 1} shows that the measured value stays stable when trial number ${i + 1} is repeated under the same conditions, that no other setting has to be adjusted between two runs, that the order of the runs makes no visible difference to the outcome, and that the remaining error is small compared with the spread of the repeated measurements in all of the settings considered here.`);
   fs.writeFileSync(intro, `\\section{Introduction}\n${rows.join("\n")}\n`);
-  check(cli("version", "init").ok && cli("build").ok, "准备稿件");
+  check(cli("version", "init").ok && compiles(), "准备稿件");
   const { cdp } = await openPage();
 
   step("跨页的句子");

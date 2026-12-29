@@ -5,7 +5,7 @@
 // 批注和论文内容一律作为数据处理：只用 textContent 写入页面，不拼接 HTML。
 import * as pdfjsLib from "/static/vendor/pdfjs/pdf.min.mjs";
 import { clientRectToPdf, dragRect, mergeLineRects, pdfRectToCss, splitBlocks, stackNotes } from "/static/geometry.js";
-import { CELL, changedIds, plainMath, plainTex, readableDiff, readablePair, share, wordDiff } from "/static/diff.js";
+import { CELL, changedIds, plainMath, plainTex, readableDiff, readablePair, scripts, share, wordDiff } from "/static/diff.js";
 import { FORMULA, findSentence, groupLines, linkLines, nearestBox, paragraphAt, sentenceAt, twoColumns } from "/static/lines.js";
 import { changesFor, handledIds } from "/static/link.js";
 import { destPoint, excerpt, linkAreas } from "/static/links.js";
@@ -135,6 +135,9 @@ const shelved = () => !!ui.shelf && undoing.run === ui.shelf && !$("toast").hidd
 const PLAIN_AFTER = 800; // 修订稿超过这么久（毫秒）还没排好，就先显示普通 PDF
 const AT_ONCE = 300; // 刚打开稿件时，只等这么久：以前排好过的很快就能拿到，直接打开它，免得先画一遍普通的再换
 
+/** 带上下标记号的文字变成页面上的节点。 */
+const rich = (text) => scripts(text).map((x) => (x.at ? el(x.at, { text: x.text }) : x.text));
+
 function diffNode(h) {
   const box = el("div", { class: "diff" }), parts = readableDiff(...readablePair(h.old_text || "", h.new_text || "", { file: h.file, cut: h.cut?.[0] }));
   while (parts.length && !parts[0].text.trim()) parts.shift(); // 首尾的空行不占地方
@@ -143,7 +146,7 @@ function diffNode(h) {
   parts[0] = { ...parts[0], text: parts[0].text.replace(h.cut?.[0] ? /^\s+/ : /^\s*\n/, "") };
   parts.push({ ...parts.pop() });
   parts.at(-1).text = parts.at(-1).text.trimEnd();
-  const cells = (text) => text.split(CELL).flatMap((x, i) => (i ? [el("i", { class: "cell" }), x] : [x])); // 表格各格之间画一道细线
+  const cells = (text) => text.split(CELL).flatMap((x, i) => (i ? [el("i", { class: "cell" }), ...rich(x)] : rich(x))); // 表格各格之间画一道细线
   for (const part of parts) box.append(...(part.op === "eq" ? cells(part.text) : [el(part.op, {}, ...cells(part.text))]));
   if (h.cut?.[0]) box.prepend("… ");
   if (h.cut?.[1]) box.append(" …");
@@ -2083,8 +2086,8 @@ function keepAll() {
 function factsLine(h, most = 4) {
   if (!h.facts.length) return null;
   const short = (s) => (s.length > 40 ? `${s.slice(0, 40)}…` : s);
-  return el("div", { class: "facts" }, ...h.facts.slice(0, most).map((f) => [f, (s) => short(f.kind === "math" ? plainMath(s) : s)]).map(([f, cut]) => el("span", {}, f.old ? (f.new ? null : "删去 ") : "新增 ", f.old ? el("del", { text: cut(f.old) }) : null,
-    f.old && f.new ? " 改为 " : null, f.new ? el("ins", { text: cut(f.new) }) : null)),
+  return el("div", { class: "facts" }, ...h.facts.slice(0, most).map((f) => [f, (s) => short(f.kind === "math" ? plainMath(s) : s)]).map(([f, cut]) => el("span", {}, f.old ? (f.new ? null : "删去 ") : "新增 ", f.old ? el("del", {}, ...rich(cut(f.old))) : null,
+    f.old && f.new ? " 改为 " : null, f.new ? el("ins", {}, ...rich(cut(f.new))) : null)),
   h.facts.length > most ? el("span", { class: "where", text: `另有 ${h.facts.length - most} 处` }) : null);
 }
 
