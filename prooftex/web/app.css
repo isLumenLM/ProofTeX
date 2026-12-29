@@ -545,7 +545,7 @@ textarea[data-draft^="reply:"] { min-height: 0 !important; }
 .guide dl { display: grid; grid-template-columns: auto 1fr; gap: 12px 16px; align-items: baseline; margin: 0; }
 .guide dt { color: var(--text); white-space: nowrap; } .guide dd { margin: 0; }
 .guide mark { padding: 1px 3px; color: inherit; font: 16px var(--song); }
-.guide button { margin-top: 14px; }
+.guide button { margin-top: 14px; } .guide button:not(.primary, .link) { color: var(--text); }
 .guide .seal { display: block; width: 58px; height: 109px; margin: 0 0 22px; }
 .guide.done { padding-top: 44px; }
 #general-form { margin: 0 8px 8px; padding: 12px; border-radius: 2px; background: var(--slip); box-shadow: var(--cast-s); }
@@ -561,7 +561,7 @@ textarea[data-draft^="reply:"] { min-height: 0 !important; }
 .diff ins { color: var(--ins); text-decoration-thickness: 1.25px; text-underline-offset: 4px; }
 .dots { font-style: normal; } .dots:first-child { margin-right: .3em; } .dots:last-child { margin-left: .3em; }
 .kept-mark { position: absolute; top: 15px; right: 0; color: var(--ins); } .kept-mark .i { width: 13px; height: 13px; } .kept-mark .said { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-.diff del + ins, .diff ins + del { margin-left: 3px; }
+.diff .glued { margin-left: 3px; }
 :is(.diff, blockquote, .now) .cell { display: inline-block; height: 1.05em; margin: 0 .3em; border-left: 1px solid var(--line); vertical-align: -.16em; } /* 表格两格之间 */
 .rv-from { margin-top: 5px; font: 14.5px/1.5 var(--song); color: var(--muted); } .balloon .rv-from { margin-top: 0; }
 .sec-head { position: sticky; top: -1px; z-index: 3; display: flex; align-items: baseline; gap: 10px; margin: 0 0 0 8px; padding: 14px 14px 7px 12px; background: linear-gradient(var(--line), var(--line)) 12px 100% / calc(100% - 26px) 1px no-repeat var(--panel); font: 17px/1.4 var(--song); } /* 往下翻时停在顶上，总知道在哪一节 */
@@ -593,7 +593,7 @@ button.sec-go:hover:not(:disabled) { background: none; color: var(--ink); }
 #filter-section { min-width: 0; max-width: 200px; height: 28px; padding: 0 24px 0 9px; border-color: transparent; background-color: transparent; font-size: 13px; color: var(--muted); }
 #filter-section:hover { background-color: var(--wash); border-color: transparent; }
 #change-foot { flex: none; display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 12px; max-height: 34%; overflow: auto; padding: 12px 20px 14px; border-top: 1px solid var(--line-soft); font-size: 13px; } /* 会来会去的都放在这里：放在列表上面，列表会跟着跳 */
-#change-foot > label { display: inline-flex; align-items: center; align-self: start; gap: 5px; white-space: nowrap; line-height: 24px; } #change-foot > [hidden] { display: none; }
+#change-foot > label { display: inline-flex; align-items: center; align-self: start; gap: 5px; white-space: nowrap; line-height: 24px; } #change-foot > [hidden], #change-foot:not(:has(> :not([hidden]))) { display: none; }
 #change-summary strong { font: 15.5px var(--song); }
 #change-summary .commit { margin-top: 2px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
@@ -730,23 +730,24 @@ button.primary.danger:hover:not(:disabled) { background: #862219; }
 #papers-table { width: 100%; margin-top: 14px; border-collapse: collapse; line-height: 1.55; }
 #papers-table th { padding: 8px 14px 8px 4px; border-bottom: 1px solid var(--text); font: 15.5px/1.5 var(--song); text-align: left; white-space: nowrap; }
 #papers-table thead td { border-bottom: 1px solid var(--text); }
-#papers-table tbody td { padding: 12px 14px 12px 4px; vertical-align: top; white-space: nowrap; }
+#papers-table tbody td { padding: 12px 14px 12px 4px; vertical-align: baseline; white-space: nowrap; }
 #papers-table tbody tr + tr td { border-top: 1px solid var(--line-soft); }
 #papers-table tbody td:first-child { width: 40%; white-space: normal; }
-#papers-table tbody td:last-child { padding: 7px 0; width: 32px; }
+#papers-table tbody td:last-child { padding: 7px 0; width: 32px; vertical-align: top; } #papers-table td:last-child .icon { color: var(--muted); }
 #papers-table td > span, #papers-table td > div { display: block; }
 .pp-go { display: block; max-width: 100%; height: auto; padding: 0; background: none; text-align: left; white-space: normal; overflow-wrap: anywhere; font: 17px/1.45 var(--song); }
 .pp-go:hover:not(:disabled) { background: none; color: var(--ink); text-decoration: underline; text-underline-offset: 4px; }
-.pp-title { overflow-wrap: anywhere; font: 15px/1.45 var(--song); color: var(--muted); }
+.pp-title { overflow-wrap: anywhere; text-wrap: balance; font: 15px/1.45 var(--song); color: var(--muted); }
 .pp-bar { width: 96px; height: 3px; margin: 6px 0 4px; background: var(--line-soft); overflow: hidden; }
 .pp-bar i { display: block; height: 100%; background: var(--seal); }
 .pp-date { height: auto; padding: 0; background: none; font-size: 14px; }
 .pp-date:hover:not(:disabled) { background: none; text-decoration: underline; text-underline-offset: 3px; }
 #papers-table input[type=date] { width: 142px; height: 30px; padding: 0 8px; border: 1px solid var(--line); border-radius: 4px; background: var(--slip); font-size: 13px; }
 #btw-dialog { width: min(760px, calc(100vw - 24px)); }
-#btw-dialog select { width: 100%; }
+.btw-pick { display: flex; align-items: center; gap: 10px; margin: 14px 0 12px; } .btw-pick select { flex: 1; min-width: 0; }
 #btw-list { list-style: none; margin: 10px 0 0; padding: 0; }
-#btw-list li { padding: 12px 0; border-top: 1px solid var(--line-soft); }
+#btw-list li { padding: 12px 0; } #btw-list li:not(.btw-sec) + li:not(.btw-sec) { border-top: 1px solid var(--line-soft); }
+#btw-list .btw-sec { display: flex; gap: 10px; padding: 16px 0 7px; border-bottom: 1px solid var(--line); font: 17px/1.4 var(--song); }
 #review-dialog { width: min(760px, calc(100vw - 24px)); }
 #review-dialog textarea { margin-top: 12px; } #review-dialog .row.end { margin-top: 16px; }
 #rvd-list { margin: 14px 0; padding: 0; list-style: none; } #rvd-list li { margin-top: 16px; } #review-dialog textarea { font: 16px/1.55 var(--song); } #rvd-list textarea { margin-top: 4px; resize: none; field-sizing: content; min-height: 0; max-height: 40vh; }

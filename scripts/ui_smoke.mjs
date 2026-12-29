@@ -1379,6 +1379,8 @@ async function part3() {
   await cdp.eval(`[...document.querySelectorAll("#ver-list li:first-child .link")].find((b) => b.textContent === "这一版改了什么").click()`);
   await cdp.waitFor(`document.getElementById("btw-dialog").open && document.querySelectorAll("#btw-list li .diff").length === 1`, 8000, "两个版本之间的改动");
   check(await cdp.eval(`document.querySelector("#btw-list del")?.textContent.includes("shows") && document.querySelector("#btw-list ins")?.textContent.includes("clearly")`), "可以看任意两个旧版本之间改了什么");
+  check(await cdp.eval(`[...document.querySelectorAll(".diff :is(ins, del)")].every((n) => !n.textContent.trim() || n.textContent === n.textContent.trim())`), "删除线和下划线只划到字，不带上旁边的空格");
+  check(await cdp.eval(`(() => { const s = document.querySelector("#btw-list .btw-sec"); return s?.textContent.includes("Introduction") && !document.querySelector("#btw-list").textContent.includes(".tex"); })()`), "两个版本之间的改动也按论文的章节列，不写源码的行号", await cdp.text("#btw-list"));
   await cdp.shot("19-between");
   await cdp.click("#btw-close");
   const buildNow = Number(await cdp.eval(`document.body.dataset.build`));

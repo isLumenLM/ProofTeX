@@ -176,7 +176,9 @@ def between(p, base: str, head: str) -> dict:
         if sha not in commits:
             raise ProofTeXError("bad_version", f"找不到版本：{sha}")
     files = vcs.load(p.root, head, [f for f in vcs.files_at(p.root, head, extra) if f.lower().endswith(vcs.TEXT_EXT)])
-    return {"base": commits[base], "head": commits[head], "hunks": vcs.compare(p.root, base, files, extra, whole=True)}
+    hunks = vcs.compare(p.root, base, files, extra, whole=True)
+    kinds.annotate(p.config().main, files, hunks)  # 在哪一节：和修改列表一样按章节列
+    return {"base": commits[base], "head": commits[head], "hunks": hunks}
 
 
 def _outer(rects: list) -> list:

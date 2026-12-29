@@ -186,6 +186,7 @@ class EditTest(AgentCase):
         second = versions.commit(self.p, "第二版")["sha"]
         d = versions.between(self.p, first, second)
         self.assertEqual(sorted({h["kind"] for h in d["hunks"]}), ["added", "text"])
+        self.assertTrue(next(h for h in d["hunks"] if h["kind"] == "text")["section"])  # 在哪一节
         self.assertIn("deleted", {h["kind"] for h in versions.between(self.p, second, first)["hunks"]})  # 倒过来：文件是删掉的
         self.t.edit(METHOD, lambda s: s.replace("74.9", "79.9"))  # 还没保存的改动
         res = edit.restore(self.p, first)

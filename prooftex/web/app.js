@@ -150,7 +150,12 @@ function diffNode(h) {
   parts[0] = { ...parts[0], text: parts[0].text.replace(h.cut?.[0] || cut[0] ? /^\s+/ : /^\s*\n/, "") };
   parts.push({ ...parts.pop() });
   parts.at(-1).text = parts.at(-1).text.trimEnd();
-  for (const part of parts) box.append(...(part.op === "eq" ? rich(part.text) : [el(part.op, {}, ...rich(part.text))]));
+  let glued = false; // 紧挨着前一个红字或绿字，中间没有空格
+  for (const part of parts) {
+    const [, lead, core, tail] = part.op === "eq" ? [] : part.text.match(/^(\s*)([\s\S]*?)(\s*)$/); // 划线只划到字，不带上词间的空格
+    box.append(...(core ? [lead, el(part.op, { class: glued && !lead ? "glued" : null }, ...rich(core)), tail] : part.op === "eq" ? rich(part.text) : [el(part.op, {}, ...rich(part.text))]));
+    glued = !!core && !tail;
+  }
   if (cut[0]) box.prepend(el("i", { class: "dots", text: "…" }));
   if (cut[1]) box.append(el("i", { class: "dots", text: "…" })); // 和前面的词之间没有空格，不会单独折到下一行
   return box;
@@ -408,7 +413,7 @@ function renderVersions() {
   const key = JSON.stringify([at, aiRunning(), rows.map((r) => [r.c.sha, r.facts, r.said.map((id) => bodies.get(id))])]);
   if (list.dataset.key === key) return; // 只在变化时重建，不打断正在看的列表
   list.dataset.key = key;
-  const focused = list.contains(document.activeElement) && document.activeElement.dataset.sha;
+  const focused = list.contains(document.activeElement) && document.activeElement.dataset.sha, ring = !!focused && document.activeElement.matches(":focus-visible");
   list.replaceChildren(...rows.map(({ c, said, facts }) => el("li", {},
     el("button", { type: "button", class: "ver", "data-sha": c.sha, "aria-current": String(c.sha === at), title: c.body || c.subject, onclick: () => pickVersion(c.sha) },
       el("span", { class: "ver-name", text: c.subject }), el("span", { class: "where", text: facts }),
@@ -417,7 +422,7 @@ function renderVersions() {
     el("div", { class: "ver-acts" },
       c.root ? null : el("button", { type: "button", class: "link", text: "这一版改了什么", onclick: () => openBetween(c.sha) }),
       c.sha === g.head ? null : el("button", { type: "button", class: "link", text: "恢复到这一版", disabled: aiRunning(), onclick: () => restoreVersion(c) })))));
-  if (focused) list.querySelector(`[data-sha="${focused}"]`)?.focus();
+  if (focused) list.querySelector(`[data-sha="${focused}"]`)?.focus({ focusVisible: ring });
 }
 
 async function restoreVersion(c) {
@@ -453,9 +458,24 @@ async function showBetween() {
     const [a, b] = [all.findIndex((c) => c.sha === head), all.findIndex((c) => c.sha === base)];
     const bodies = new Map(comments().map((c) => [c.id, oneLine(c.body, true)])), said = a < b ? [...handledIds(all.slice(a, b))].filter((id) => bodies.has(id)) : [];
     $("btw-note").replaceChildren(...rich([a > b ? "前一个版本比后一个新，下面是倒回去的改动。" : "", d.hunks.length ? `共 ${d.hunks.length} 处改动。` : "", said.length ? `处理的批注：${said.map((id) => bodies.get(id)).join("；")}` : ""].filter(Boolean).join("")));
-    list.replaceChildren(...d.hunks.map((h) => el("li", {}, el("div", { class: "where", title: h.file, text: [KIND[h.kind], where(h)].filter(Boolean).join("，") }), diffNode(h))));
+    list.replaceChildren(...betweenRows(d.hunks));
     if (!d.hunks.length) list.replaceChildren(el("li", { class: "where", text: "这两个版本的文字一样。" }));
   } catch (e) { list.replaceChildren(el("li", { class: "error", text: e.message })); }
+}
+
+/** 和修改列表一样，照论文的次序按章节列。后台还是旧版本时不知道在哪一节，照旧写文件和行号。 */
+function betweenRows(hs) {
+  const known = hs.every((h) => h.section !== undefined), of = (h) => { // 论文里的次序；这一节现在已经没有了的放后面，参考文献等最后
+    const i = ui.outline.findIndex((o) => o.title === h.section);
+    return sectionOf(h) === ":other" ? Infinity : !h.section ? -1 : i < 0 ? 1e5 : i;
+  };
+  let sec = null;
+  return (known ? [...hs].sort((a, b) => (of(a) === of(b) ? 0 : of(a) - of(b))) : hs).flatMap((h) => {
+    const s = known ? sectionOf(h) : null, o = ui.outline.find((x) => x.title === s), head = known && s !== sec;
+    sec = s;
+    return [head ? el("li", { class: "btw-sec" }, o?.no ? el("span", { text: o.no }) : null, el("span", { text: sectionName(s) })) : null,
+      el("li", { title: where(h) }, known && !KIND[h.kind] ? null : el("div", { class: "where", text: [KIND[h.kind], where(h)].filter(Boolean).join("，") }), diffNode(h))].filter(Boolean);
+  });
 }
 
 async function pickVersion(sha) {
@@ -2928,7 +2948,7 @@ function renderChangeList() {
   sum.hidden = !ui.cmp?.data;
   if (!g?.enabled) {
     return say(el("strong", { text: "还没有版本记录" }), "开启后，每一版改了哪里都会标在 PDF 上，可以逐处撤回。",
-      el("div", {}, el("button", { type: "button", text: "开启版本记录", onclick: gitInit })));
+      el("div", {}, el("button", { type: "button", class: "primary", text: "开启版本记录", onclick: gitInit })));
   }
   if (!ui.cmp?.data) return say(ui.cmp?.error ? `没能完成对比：${ui.cmp.error}` : ui.state.shown_build ? "正在对比" : "编译后，这里会列出与所选版本不同的地方。");
   const d = ui.cmp.data;

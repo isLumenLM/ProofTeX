@@ -298,7 +298,7 @@
 
   <dialog id="btw-dialog" aria-labelledby="btw-title">
     <div class="dlg-head"><h2 tabindex="-1" autofocus id="btw-title">两个版本之间的改动</h2><button type="button" id="btw-close" class="quiet icon" data-close aria-label="关闭"><svg class="i"><use href="#i-close"/></svg></button></div>
-    <div class="grid"><label for="btw-base">从</label><select id="btw-base"></select><label for="btw-head">到</label><select id="btw-head"></select></div>
+    <div class="btw-pick"><label for="btw-base">从</label><select id="btw-base"></select><label for="btw-head">到</label><select id="btw-head"></select></div>
     <p id="btw-note" class="where"></p>
     <ol id="btw-list"></ol>
   </dialog>
@@ -400,7 +400,7 @@
     </section>
     <section id="zip-section">
       <h3>导入 zip</h3>
-      <p class="where">Overleaf：Menu，Download，Source。也可以把 zip 直接拖进窗口。</p>
+      <p class="where">在 Overleaf 里依次点 Menu、Download、Source，就能下载 zip。也可以把 zip 直接拖进窗口。</p>
       <div class="row"><input id="zip-file" type="file" aria-label="zip 文件" accept=".zip,application/zip"></div>
       <div class="row">
         <input id="zip-dest" type="text" aria-label="解压到" placeholder="解压到（默认：文档\ProofTeX 稿件\压缩包名）" spellcheck="false">
