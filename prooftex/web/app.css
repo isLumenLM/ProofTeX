@@ -278,8 +278,8 @@ body.alt-drag .page { cursor: crosshair; }
 /* ---------- 页边：批注直接写在台面上，点中的那条变成纸条 ---------- */
 .margin { position: relative; flex: none; width: var(--note-w, 240px); margin-left: 26px; }
 .margin.left { margin: 0 26px 0 0; }
-.margin.left .balloon { left: auto; max-width: 100%; } .margin.left .balloon.active { min-width: min(300px, 100%); } /* 写在左页边的，挨着论文 */
-.balloon { position: absolute; left: 0; right: 0; z-index: 3; padding: 7px 12px 9px; border-radius: 2px; font: 16.5px/1.5 var(--kai); cursor: pointer; transition: background-color .16s, box-shadow .16s, top .22s var(--ease); }
+.margin.left .balloon { left: auto; right: 0; max-width: 100%; } .margin.left .balloon.active { min-width: min(300px, 100%); } /* 写在左页边的，挨着论文；右页边的让开边上的位置标尺 */
+.balloon { position: absolute; left: 0; right: 12px; z-index: 3; padding: 7px 12px 9px; border-radius: 2px; font: 16.5px/1.5 var(--kai); cursor: pointer; transition: background-color .16s, box-shadow .16s, top .22s var(--ease); }
 .balloon:hover, .balloon.hover { background: color-mix(in srgb, var(--slip) 45%, transparent); }
 .balloon.active { z-index: 4; background: var(--slip); box-shadow: var(--cast); cursor: auto; }
 .balloon.st-resolved { opacity: .6; }

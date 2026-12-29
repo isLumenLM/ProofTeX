@@ -880,6 +880,13 @@ async function part4() {
   check(said.ok, "AI 写给审稿人的回复", said.error);
   await cdp.waitFor(`document.querySelector("#comment-list .item.active .resp-text")?.textContent.includes("both")`, 10000, "回复显示出来");
   await cdp.shot("09e-review");
+  const ends = `(() => { const v = document.getElementById("viewer"), r = v.getBoundingClientRect().left + v.clientWidth, b = [...document.querySelectorAll(".balloon")].map((n) => Math.round(n.getBoundingClientRect().right - r)); return { zoom: document.getElementById("zoom-label").textContent, notes: b.length, lines: document.querySelectorAll(".leader").length, out: b.filter((d) => d > 0).length }; })()`;
+  const seen = [await cdp.eval(ends)];
+  for (let i = 0; i < 6; i++) { await cdp.click("#zoom-in"); await sleep(900); seen.push(await cdp.eval(ends)); }
+  check(seen[0].notes > 0 && seen.every((x) => !x.out) && seen.at(-1).lines === 0 && seen.at(-1).notes === 0, "手动放大：页边的批注要么整张看得见，要么收起，不画连到窗口外面的线", seen);
+  await cdp.click("#zoom-label");
+  await cdp.waitFor(`document.querySelectorAll(".balloon").length === ${seen[0].notes}`, 5000, "回到适合宽度，批注回到页边");
+  await sleep(600);
   await cdp.eval(`[...document.querySelectorAll("#comment-list .item.active .resp button")].find((b) => b.textContent === "改回复").click()`);
   await cdp.type(`#sidebar [data-draft="resp:${rid}"]`, " Thank you.");
   await cdp.click("#comment-list .item.active .resp .primary");

@@ -558,14 +558,16 @@ const clampScale = (s) => Math.min(4, Math.max(0.3, s));
 /** 让页面的宽度正好是整数个像素：画布不用再缩放，字才清楚。 */
 const crisp = (s, [w]) => Math.round(s * w * dpr()) / (w * dpr());
 
+const BLANK = 0.14; // 论文左边的白边大约占页宽多少：放大时可以先把它让出去
 /** 按现在的窗口决定：页边放不放便签、放多宽，随窗口适合宽度时用多大的比例。便签要换到另一边时返回 true。 */
 function fit(size) {
   const was = `${ui.margins}${ui.twoSides}`;
   const width = $("viewer").clientWidth, pages = $("pages");
-  ui.margins = width >= 760;
   const roomy = fulltext.notesOn() && width >= 1000; // 译文字多，页边放宽些
   ui.twoSides = ui.twoColumn && width >= 1300; // 双栏稿：左栏的便签放左边，引线不穿过右栏
-  const least = roomy && !ui.twoSides ? 320 : 240, side = ui.margins ? least + 26 : 0; // 始终给页边批注留位置，写第一条批注时页面不跳动
+  const least = roomy && !ui.twoSides ? 320 : 240;
+  ui.margins = width >= 760 && (ui.fit || width - 32 - ui.scale * size[0] * (1 - BLANK) >= least + 26); // 手动放大到页边放不下整张便签时，不画连到窗口外面去的引线
+  const side = ui.margins ? least + 26 : 0; // 始终给页边批注留位置，写第一条批注时页面不跳动
   if (ui.fit) {
     const even = (width - 44 - 2 * side) / size[0], most = ui.twoSides ? even : (width - 44 - side) / size[0];
     ui.scale = Math.min(1.6, Math.max(0.4, even, Math.min(most, 1.25))); // 两边对称放得下就让论文居中；会小到看不清时，先保证字够大
@@ -741,11 +743,21 @@ function settle() {
   showZoom();
   updatePageLabel();
   repaint();
+  if (!glass.hand) showMargin();
+}
+
+/** 放大后便签有一截在窗口外面：论文往左让一让，只让白边，不遮文字。用滚轮放大时指着哪里就停在哪里，不挪。 */
+function showMargin() {
+  const info = currentPage(), v = $("viewer");
+  if (ui.fit || !ui.margins || !info?.notes.length) return;
+  const vb = v.getBoundingClientRect(), over = info.margin.getBoundingClientRect().right + 8 - vb.left - v.clientWidth, blank = info.el.getBoundingClientRect().left + inkEdge(info)[0] * info.scale - vb.left - 24;
+  if (over > 1 && blank > 1) v.scrollTo({ left: v.scrollLeft + Math.min(over, blank), behavior: calm.matches ? "auto" : "smooth" });
 }
 
 /** 可用的宽度变了（窗口、侧栏、译文开关）：重新适合，正在读的那几行不动。 */
 function refit() {
   if (!ui.pages.length || glass.frame) return;
+  glass.hand = false;
   const put = pin(...gaze());
   if (fit(ui.pages[0].size)) drawPages(ui.pages);
   else for (const p of ui.pages) if (onScreen(p)) measure(p);
@@ -753,7 +765,7 @@ function refit() {
 }
 
 /** 放大缩小：每一帧向目标靠近一点，指着的地方不动。 */
-const glass = { frame: 0, to: 0, at: 0, put: null, x: 0, y: 0 };
+const glass = { frame: 0, to: 0, at: 0, put: null, x: 0, y: 0, hand: false }; // hand：正用滚轮或触摸板
 function zoomTo(to, x, y) {
   if (!ui.pages.length) return;
   if (!glass.frame) Object.assign(glass, { put: null, at: performance.now() });
@@ -775,14 +787,15 @@ const ZOOMS = [0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1, 1.1, 1.25, 1.4, 1.6, 1.8, 2
 /** dir：1 放大一档，-1 缩小一档，0 适合宽度。 */
 function zoom(dir) {
   if (!ui.pages.length) return;
+  glass.hand = false;
   const from = glass.frame ? glass.to : ui.scale;
   ui.fit = !dir;
   if (dir) return zoomTo((dir > 0 ? ZOOMS.find((z) => z > from * 1.02) : ZOOMS.findLast((z) => z < from * 0.98)) || from, ...gaze());
-  const now = ui.scale;
+  const { scale, margins, twoSides } = ui;
   store.set("zoom", null);
   fit(ui.pages[0].size);
   const to = ui.scale;
-  ui.scale = now;
+  Object.assign(ui, { scale, margins, twoSides }); // 这里只算比例；便签该不该重排，停下来时再比
   zoomTo(to, ...gaze());
 }
 
@@ -1808,7 +1821,7 @@ const grown = new ResizeObserver((all) => {
 /** 版心的左右边：这一页的文字最靠边到哪里。纸条可以盖住版心以外的白边。 */
 function inkEdge(info) {
   const ls = linesOf(info);
-  return ls.length ? [Math.min(...ls.map((l) => l.x0)), Math.max(...ls.map((l) => l.x1))] : [info.size[0] * 0.14, info.size[0] * 0.86];
+  return ls.length ? [Math.min(...ls.map((l) => l.x0)), Math.max(...ls.map((l) => l.x1))] : [info.size[0] * BLANK, info.size[0] * (1 - BLANK)];
 }
 
 /** 写批注、看修改的纸条放在页边，和选中的那一行同高，正文一个字都不挡；页边放不下才落到文字下面。 */
@@ -4344,7 +4357,7 @@ on("m-download-rev", "click", () => { toggleMenu(false); downloadPdf(ui.rev?.vie
 on("btn-notes", "click", () => { store.set("notes", !showNotes()); ui.active = null; renderShow(); renderLists(); renderOverlays(); });
 on("btn-tr", "click", () => {
   const on = !fulltext.notesOn();
-  if (on && !ui.margins) { setTab("translation"); showSide(true); return toast("窗口太窄，页边放不下译文，请在右侧看。"); }
+  if (on && !ui.margins) { setTab("translation"); showSide(true); return toast(ui.fit ? "窗口太窄，页边放不下译文，请在右侧看。" : "放得这么大，页边放不下译文。请在右侧看，或先缩小论文。"); }
   const ready = fulltext.toggleNotes(on);
   renderShow();
   refit();
@@ -4402,6 +4415,7 @@ $("viewer").addEventListener("wheel", (ev) => { // Ctrl+滚轮（或触控板捏
   ev.preventDefault();
   ui.fit = false;
   const d = ev.deltaMode ? ev.deltaY * 33 : ev.deltaY; // 滚轮一格约 100，触控板捏合每次只有几个
+  glass.hand = true;
   zoomTo((glass.frame ? glass.to : ui.scale) * Math.exp(-d / (Math.abs(d) < 40 ? 110 : 640)), ev.clientX, ev.clientY);
 }, { passive: false });
 let viewWidth = 0;
