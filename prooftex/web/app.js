@@ -882,6 +882,31 @@ const passed = (info) => ui.pages.includes(info) && !onScreen(info, 1000);
 /** 停下来时补一遍：眼前和前后的页面都要画好。 */
 const fillIn = () => { for (const p of ui.pages) if (!p.rendered && onScreen(p, 800)) show(p); };
 
+/**
+ * 飞快滚动时只画画面。选字的那一层排一次要好几毫秒，正好卡在某一帧里；等慢下来再补，一帧一页，眼前的先来。
+ * 只动一下的（跳到某处）不算快。
+ */
+const motion = { top: 0, at: 0, fast: 0, timer: 0, wait: [], going: false };
+function onScroll() {
+  const now = performance.now(), top = $("viewer").scrollTop, speed = Math.abs(top - motion.top) / Math.max(1, now - motion.at);
+  Object.assign(motion, { top, at: now, fast: speed > 3 ? motion.fast + 1 : 0 });
+  clearTimeout(motion.timer);
+  if (motion.fast) motion.timer = setTimeout(slowDown, 90);
+  else slowDown();
+  updatePageLabel();
+}
+const hurried = () => motion.fast > 1;
+async function slowDown() {
+  if (performance.now() - motion.at > 80) motion.fast = 0;
+  if (motion.going) return;
+  motion.going = true;
+  while (motion.wait.length && !hurried()) {
+    motion.wait.splice(Math.max(0, motion.wait.findIndex((w) => onScreen(w.info))), 1)[0].go();
+    await new Promise(requestAnimationFrame);
+  }
+  motion.going = false;
+}
+
 /** 长论文：离得远的页面释放画布，避免占用几个 GB 的内存；滚动回来时重画。 */
 function releaseFar() {
   const cur = currentPage()?.num || 1;
@@ -892,7 +917,7 @@ function releaseFar() {
     p.text.replaceChildren();
     p.textBase = 0;
     p.lines = p.words = p.memo = null;
-    Object.assign(p, { painting: null, paintedAt: 0, rendered: false, textReady: false });
+    Object.assign(p, { painting: null, paintedAt: 0, rendered: false, textReady: false, turn: null });
     delete p.el.dataset.rendered;
     p.page.cleanup();
   }
@@ -921,15 +946,20 @@ async function repaint() {
 }
 
 async function renderPage(info) {
+  const turn = info.turn = {}; // 等着的时候这一页可能被释放、又重新来画：只有最后一次算数，不然选字的那层会叠成两份
   info.rendered = true;
   await paint(info);
-  const words = passed(info) || await info.page.getTextContent();
+  if (hurried()) await new Promise((go) => motion.wait.push({ info, go }));
+  const words = info.turn !== turn || passed(info) || await info.page.getTextContent();
+  if (info.turn !== turn) return;
   if (passed(info)) { info.rendered = false; return; }
+  info.text.replaceChildren();
   info.textBase = info.base;
   info.text.style.setProperty("--scale-factor", info.textBase); // 自己有这个值，页面的比例再变也传不到每个字上
   sizeText(info);
   const layer = new pdfjsLib.TextLayer({ textContentSource: words, container: info.text, viewport: info.page.getViewport({ scale: info.base }) });
   await layer.render();
+  if (info.turn !== turn) return;
   sizeText(info);
   fitText(layer.textDivs, words.items.filter((x) => x.str !== undefined));
   Object.assign(info, { textReady: true, memo: null });
@@ -947,14 +977,15 @@ function currentPage() {
 
 function updatePageLabel() {
   if (!ui.pages.length) return;
-  if (document.activeElement !== $("page-input")) $("page-input").value = currentPage()?.num ?? 1;
-  $("page-total").textContent = `/ ${ui.pages.length} 页`;
-  showSection();
+  const info = currentPage(), put = (id, key, x) => { if ($(id)[key] !== x) $(id)[key] = x; }; // 没变就不写：写了又量，每一帧都要重排
+  showSection(info);
+  if (document.activeElement !== $("page-input")) put("page-input", "value", String(info?.num ?? 1));
+  put("page-total", "textContent", `/ ${ui.pages.length} 页`);
 }
 
 /** 左侧标出正在读的那一节。刚点了哪一节就是哪一节，直到自己滚开。 */
-function showSection() {
-  const info = currentPage(), v = $("viewer").getBoundingClientRect(), pin = ui.secPin;
+function showSection(info = currentPage()) {
+  const v = $("viewer").getBoundingClientRect(), pin = ui.secPin;
   if (pin && !gliding && Math.abs($("viewer").scrollTop - pin.top) > 60) ui.secPin = null;
   const y = info ? (v.top + v.height / 3 - info.el.getBoundingClientRect().top) / info.scale : 0;
   const i = ui.secPin ? pin.i : info ? ui.outline.findLastIndex((o) => o.page < info.num || (o.page === info.num && (o.y || 0) <= y)) : -1;
@@ -4680,7 +4711,7 @@ on("viewer", "pointerdown", onPointerDown);
 on("viewer", "mousedown", onMouseDown);
 on("pages", "dblclick", (ev) => setTimeout(() => commentDouble(ev), 0));
 on("pages", "pointerleave", () => { ui.mouse = null; showObjectHover(null, null); hideLineAdd(); pointAt(null); pointLink(null, null); });
-on("viewer", "scroll", updatePageLabel);
+on("viewer", "scroll", onScroll);
 on("viewer", "scrollend", fillIn);
 window.addEventListener("popstate", onTravel);
 on("btn-back", "click", () => history.back());
