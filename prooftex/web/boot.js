@@ -1,5 +1,9 @@
 // 最先执行的一小段，不等其余脚本读完：立刻去要稿件的状态；有脚本或样式没能载入时，页面不会一直空着。
 (() => {
+  let look = "dark"; // 开灯还是关灯要在第一次上色之前定下来，不然会先闪一下
+  try { look = JSON.parse(localStorage.getItem("prooftex.look")) || look; } catch { /* 隐私模式 */ }
+  const lit = look === "light" || (look === "auto" && matchMedia("(prefers-color-scheme: light)").matches);
+  document.documentElement.dataset.theme = lit ? "light" : "dark";
   const token = document.querySelector('meta[name="prooftex-token"]').content, KEY = "prooftex:reloaded";
   window.early = fetch("/api/state", { headers: { "X-ProofTeX-Token": token } }).catch(() => null);
   let failed = false;

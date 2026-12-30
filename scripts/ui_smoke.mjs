@@ -963,6 +963,19 @@ async function part4() {
   await cdp.waitFor(`!document.getElementById("btn-marks").hidden && document.body.dataset.view`, 60000, "修订稿");
 
   step("外观与窄窗口");
+  {
+    const lamp = () => cdp.eval(`[document.documentElement.dataset.theme, getComputedStyle(document.body).backgroundColor, document.getElementById("btn-light").title.slice(0, 2), localStorage.getItem("prooftex.look")].join(" ")`);
+    const seen = [await lamp()];
+    await cdp.click("#btn-light"); seen.push(await lamp());
+    await cdp.eval(`location.reload()`); await sleep(400);
+    await cdp.waitFor(`window.booted && document.getElementById("btn-light").title`, 20000, "重新打开");
+    seen.push(await lamp());
+    await cdp.click("#btn-light"); seen.push(await lamp());
+    check(seen[0].startsWith("dark rgb(0, 0, 0) 开灯") && seen[1].startsWith("light rgb(228, 228, 228) 关灯") && seen[2] === seen[1] && seen[3].startsWith("dark rgb(0, 0, 0) 开灯"), "默认黑底，点灯泡换成浅色，重新打开还记得", seen);
+    const type = await cdp.eval(`(async () => { await document.fonts.ready; const f = [...document.fonts].filter((x) => x.status === "loaded").map((x) => x.family.replaceAll('"', "")); return [f.includes("ProofTeX Sans"), f.includes("ProofTeX Latin"), [...document.querySelectorAll("use")].filter((u) => !document.querySelector(u.getAttribute("href"))).map((u) => u.getAttribute("href")).join()]; })()`);
+    check(type[0] && type[1] && !type[2], "界面字体都载入了，每个图标都有图形", type);
+    await cdp.waitFor(`!document.getElementById("btn-marks").hidden && document.body.dataset.view`, 60000, "修订稿");
+  }
   await cdp.click("#btn-more");
   await cdp.click('[data-theme-set="dark"]');
   await sleep(300);

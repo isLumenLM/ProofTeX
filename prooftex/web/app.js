@@ -18,7 +18,7 @@ import * as fulltext from "/static/fulltext.js";
 import { inked } from "/static/tex.js";
 import { plainly } from "/static/texerrors.js";
 import { allMatches, byEnds, restOnPage, squash, tidy, withGaps } from "/static/text.js";
-import { $, TOKEN, api, ask, calm, el, expose, fail, fill, fmtSeconds, fmtTime, hideToast, icon, px, request, seal, setPaper, showStale, slide, store, toast, uid, undoLast, undoing, vanish } from "/static/util.js";
+import { $, TOKEN, api, ask, calm, el, emblem, expose, fail, fill, fmtSeconds, fmtTime, hideToast, icon, px, request, setPaper, showStale, slide, store, toast, uid, undoLast, undoing, vanish } from "/static/util.js";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = "/static/vendor/pdfjs/pdf.worker.min.mjs";
 
@@ -1038,7 +1038,7 @@ function renderOutline() {
       "aria-label": `${title}：${ids.length} 条批注${what}`, "data-key": `${key}:${cls}`, onclick: () => visit(ids) })] : []);
     const since = state === "final" && ui.stamped?.id === s.id ? Math.round(performance.now() - ui.stamped.at) : 1e4; // 刚盖上的：列表重画时接着动，不从头来
     const mark = state ? el("button", { type: "button", class: `out-final${since < 340 ? " stamp" : ""}`, style: since < 340 ? `--since:-${since}ms` : null, "data-key": `${key}:final`, "aria-pressed": String(state === "final"), "aria-label": `定稿：${s.title}`,
-      title: state === "final" ? "已定稿，点一下取消" : state === "changed" ? "定稿后又改过，点一下再次定稿" : "标为定稿：AI 只在批注要求时才改这一节；之后有改动会提醒", onclick: () => setFinal(s, state !== "final") }, seal("ding")) : null;
+      title: state === "final" ? "已定稿，点一下取消" : state === "changed" ? "定稿后又改过，点一下再次定稿" : "标为定稿：AI 只在批注要求时才改这一节；之后有改动会提醒", onclick: () => setFinal(s, state !== "final") }, emblem("check")) : null;
     return el("li", { class: `${state ? `sec s-${state}` : s ? "sec" : "sub"}${level ? "" : " chap"}`, style: `--in:${Math.max(0, level - 1)}` },
       el("div", { class: "out-row" },
         el("div", { class: `out-text${o?.no ? "" : " plain"}` }, el("span", { class: "out-in" },
@@ -2820,7 +2820,7 @@ function renderCommentList() {
   const cards = ui.reviewOnly ? reviewCards() : bySection(inOrder(visibleComments()), sectionAt, commentCard);
   if (cards.length) return fill($("comment-list"), cards);
   $("comment-list").replaceChildren(all.length
-    ? el("li", { class: "guide done" }, seal("qi"), el("strong", { text: "批注都处理完了" }), "继续在 PDF 上选中文字，可以写新的批注。")
+    ? el("li", { class: "guide done" }, emblem("check"), el("strong", { text: "批注都处理完了" }), "继续在 PDF 上选中文字，可以写新的批注。")
     : el("li", { class: "guide" }, el("strong", { text: "在 PDF 上写第一条批注" }),
       el("dl", {}, el("dt", {}, "选中", el("mark", { text: "一段文字" })), el("dd", { text: "直接写想怎么改" }),
         el("dt", {}, "点行首的 ", el("kbd", { text: "+" })), el("dd", { text: "自动选中这一整句" }),
@@ -4612,15 +4612,17 @@ async function downloadPdf(view = null) {
 }
 
 function setTheme(t) {
-  store.set("theme", t);
+  store.set("look", t);
   applyTheme();
 }
 const darkMedia = matchMedia("(prefers-color-scheme: dark)");
 function applyTheme() {
-  const t = store.get("theme", "auto");
+  const t = store.get("look", "dark");
   const dark = t === "dark" || (t === "auto" && darkMedia.matches), paper = store.get("darkPaper", false);
   document.documentElement.dataset.theme = dark ? "dark" : "light";
   document.documentElement.dataset.paper = dark && paper ? "dark" : "light";
+  $("btn-light").querySelector("use").setAttribute("href", dark ? "#i-lamp" : "#i-lamp-off");
+  $("btn-light").title = $("btn-light").ariaLabel = dark ? "开灯：换成浅色" : "关灯：换成黑色";
   $("m-paper").hidden = !dark;
   $("m-paper").setAttribute("aria-checked", String(paper));
   for (const b of document.querySelectorAll("[data-theme-set]")) b.setAttribute("aria-pressed", String(b.dataset.themeSet === t));
@@ -4912,6 +4914,7 @@ on("general-form", "submit", saveGeneral);
 submitKeys($("general-body"), saveGeneral, () => { $("general-form").hidden = true; });
 on("btn-close-all", "click", () => closeAll().catch(fail));
 on("btn-more", "click", () => toggleMenu());
+on("btn-light", "click", () => setTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark"));
 on("more-menu", "keydown", (ev) => {
   const all = [...$("more-menu").querySelectorAll("button:not(:disabled)")].filter((b) => b.offsetWidth), i = all.indexOf(document.activeElement);
   const to = { ArrowDown: i + 1, ArrowRight: i + 1, ArrowUp: i - 1, ArrowLeft: i - 1, Home: 0, End: -1 }[ev.key];

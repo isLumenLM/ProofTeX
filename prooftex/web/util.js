@@ -125,8 +125,8 @@ function glyph(cls, id) {
   return svg;
 }
 export const icon = (name) => glyph("i", `i-${name}`);
-/** 朱印：只盖在定稿和校完的地方。 */
-export const seal = (name) => glyph("seal", `seal-${name}`);
+/** 实心的标记：标志，和定稿、校完时的对勾。 */
+export const emblem = (name) => glyph("emblem", `em-${name}`);
 
 export function fmtTime(t) {
   if (!t) return "";

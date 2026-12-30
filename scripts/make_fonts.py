@@ -2,7 +2,7 @@
 
 只有更换字体或字符范围时才需要运行，平时用不到。需要 fonttools 和 brotli：
 
-    python scripts/make_fonts.py --song NotoSerifSC-VF.ttf --kai LXGWWenKaiScreen.ttf --cm NewCM10-Book.otf --cm-italic NewCM10-BookItalic.otf --cm-math NewCMMath-Book.otf
+    python scripts/make_fonts.py --sans NotoSansSC.ttf --inter Inter.ttf --cm NewCM10-Book.otf --cm-italic NewCM10-BookItalic.otf --cm-math NewCMMath-Book.otf
 
 来源和许可证见 prooftex/web/vendor/fonts/VENDOR.md。
 """
@@ -41,7 +41,10 @@ MATH = {0x2102, 0x210B, 0x2110, 0x2112, 0x2115, 0x211D, 0x2124} | set(range(0x22
 SIGNS = (MATH | set(map(ord, "ϑ⇐⇒⇔↦↔⋯⋮⋱ℓℏℚℙ𝔼𝟙⊙⊂⊆⊄⋆⋂⋃⟂≔‖"))) - {0x2212, 0x221E, 0x22C5, 0x25CB, 0x25CF, 0x25A1, 0x2713}
 
 
-def make(src: str, name: str, chars: set[int], out: str, weight: int | None = None, features=("ccmp", "kern", "liga", "mark", "mkmk", "onum", "lnum", "tnum", "pnum", "smcp")) -> None:
+WEIGHTS = (300, 700)  # 可变字体留下的字重范围：正文、强调和标题用同一个文件
+
+
+def make(src: str, name: str, chars: set[int], out: str, axes: dict | None = None, features=("ccmp", "kern", "liga", "mark", "mkmk", "onum", "lnum", "tnum", "pnum", "smcp")) -> None:
     font = TTFont(src, recalcTimestamp=False)  # 同样的来源每次得到同样的文件
     opt = subset.Options()
     opt.layout_features = list(features)
@@ -52,8 +55,8 @@ def make(src: str, name: str, chars: set[int], out: str, weight: int | None = No
     s = subset.Subsetter(opt)
     s.populate(unicodes=chars)
     s.subset(font)
-    if weight:
-        font = instancer.instantiateVariableFont(font, {"wght": weight})
+    if axes:
+        font = instancer.instantiateVariableFont(font, axes)
     for i, v in ((1, name), (2, "Regular"), (3, f"{name} (subset)"), (4, name), (6, name.replace(" ", ""))):
         font["name"].setName(v, i, 3, 1, 0x409)
     font.flavor = "woff2"
@@ -65,9 +68,8 @@ def make(src: str, name: str, chars: set[int], out: str, weight: int | None = No
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    for x in ("song", "kai", "cm", "cm-italic", "cm-math"):
+    for x in ("sans", "inter", "cm", "cm-italic", "cm-math"):
         ap.add_argument(f"--{x}")
-    ap.add_argument("--song-weight", type=int, default=500)
     ap.add_argument("--out", type=Path)
     a = ap.parse_args()
     OUT = a.out or OUT
@@ -77,7 +79,7 @@ if __name__ == "__main__":
         make(a.cm_italic, "ProofTeX CM Italic", LATIN | PUNCT | GREEK | ACCENT, "cm-italic.woff2")
     if a.cm_math:
         make(a.cm_math, "ProofTeX CM Math", SIGNS, "cm-math.woff2", features=())
-    if a.song:
-        make(a.song, "ProofTeX Song", CJK, "song.woff2", a.song_weight)
-    if a.kai:
-        make(a.kai, "ProofTeX Kai", CJK | LATIN | PUNCT | GREEK, "kai.woff2")
+    if a.sans:
+        make(a.sans, "ProofTeX Sans", CJK, "sans.woff2", {"wght": WEIGHTS})
+    if a.inter:
+        make(a.inter, "ProofTeX Latin", LATIN | PUNCT | GREEK, "latin.woff2", {"opsz": 14, "wght": WEIGHTS}, ("ccmp", "kern", "mark", "mkmk", "tnum", "calt", "case"))
