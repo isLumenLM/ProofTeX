@@ -6,7 +6,7 @@
 import * as pdfjsLib from "/static/vendor/pdfjs/pdf.min.mjs";
 import { clientRectToPdf, dragRect, inRows, joinBars, mergeLineRects, pdfRectToCss, splitBlocks, stackNotes } from "/static/geometry.js";
 import { CELL, changedIds, gist, legible, ownSentence, plainMath, plainTex, readableDiff, readablePair, scripts, share, wordDiff } from "/static/diff.js";
-import { FORMULA, findSentence, groupLines, linkLines, nearestBox, paragraphAt, raised, sentenceAt, twoColumns } from "/static/lines.js";
+import { FORMULA, findSentence, groupLines, headFoot, linkLines, nearestBox, paragraphAt, raised, sentenceAt, twoColumns } from "/static/lines.js";
 import { changesFor, handledIds, sameChange, sameHunks } from "/static/link.js";
 import { destPoint, excerpt, linkAreas } from "/static/links.js";
 import { mentions, rank, rankBelow, startOn } from "/static/place.js";
@@ -3501,8 +3501,10 @@ function formulaAt(info, pt, blank) {
 
 function onPointerDown(ev) {
   unpeek();
-  if (ev.button !== 0 || ev.target.closest(".popover, .obj-btn, .line-add, .next-here, .balloon")) return;
+  const plus = ev.target.closest(".line-add"); // “+”就在行首外面：从这里起手拖，是要选字；不拖才算点它
+  if (ev.button !== 0 || ev.target.closest(".popover, .obj-btn, .next-here, .balloon") || (plus && !lineAdd?.key.startsWith("l"))) return;
   const info = pageInfoAt(ev.target);
+  if (plus) { ui.down = { x: ev.clientX, y: ev.clientY, plus }; return; }
   hideChangePop();
   hideLineAdd();
   hideOffer();
@@ -3522,12 +3524,25 @@ function onPointerDown(ev) {
 
 /* 拖选文字由这里来做：浏览器遇到行间、页边、两段文字之间的缝时，会把起点或终点算到页首，一下选中大半页。 */
 
+/** 页码、页眉和审稿用的行号不是正文：选字时跳过，复制也不带上。 */
+function fence(info) {
+  const lines = linesOf(info), near = ui.pages.filter((p) => p !== info && Math.abs(p.num - info.num) <= 2).map((p) => p.side).filter(Boolean);
+  if (info.fenced?.lines === lines && info.fenced.near === near.length) return;
+  info.fenced = { lines, near: near.length };
+  const out = new Set(headFoot(lines, info.boxes, near, (l) => objectOfLine(info, l))), text = new Set(lines.filter((l) => !out.has(l)).flatMap((l) => l.parts));
+  info.nodes.forEach((n, i) => {
+    if (text.has(i) || !n.data.trim()) return;
+    n.parentElement.classList.add("aside");
+    info.boxes[i] = { ...info.boxes[i], text: "" };
+  });
+}
+
 /** 离鼠标最近的文字位置：[文字节点, 第几个字]。 */
 function caretNear(x, y) {
   const away = (p) => { const b = p.el.getBoundingClientRect(); return Math.max(b.top - y, 0, y - b.bottom); };
   const info = [...ui.pages].sort((a, b) => away(a) - away(b))[0];
   if (!info?.textReady) return null; // 不去别的页找：会选到不相干的字
-  linesOf(info);
+  fence(info);
   const i = nearestBox(info.boxes, ...toPdf({ clientX: x, clientY: y }, info));
   if (i < 0) return null;
   const n = info.nodes[i], r = document.createRange();
@@ -3542,11 +3557,23 @@ function caretNear(x, y) {
   return [n, lo];
 }
 
+let picked = null; // 上一次点的、选的地方
+const pick = (a, b = a) => { picked = document.createRange(); picked.setStart(...a); picked.setEnd(...b); };
+
 function onMouseDown(ev) {
-  if (ev.button !== 0 || ev.detail > 1 || ev.shiftKey || !ui.down || ui.drag || !ev.target.closest(".page")) return; // 双击选词、按住 Shift 接着选，仍由浏览器来做
+  if (ev.button !== 0 || ev.detail === 2 || !ui.down || ui.drag || !ev.target.closest(".page")) return; // 双击选词，仍由浏览器来做
   const from = caretNear(ev.clientX, ev.clientY);
   if (!from) return;
   ev.preventDefault();
+  if (ui.down.plus) return void (ui.down.from = from);
+  if (ev.detail > 2) return void (ui.down.sentence = true);
+  const kept = ev.shiftKey && picked && [picked.startContainer, picked.endContainer].every((n) => n.nodeType === 3 && n.isConnected);
+  if (kept) { // 按住 Shift 点：从刚才点的、选的地方接着选到这里
+    ui.down.from = picked.comparePoint(...from) < 0 ? [picked.endContainer, picked.endOffset] : [picked.startContainer, picked.startOffset];
+    ui.down.moved = true;
+    window.getSelection().setBaseAndExtent(...ui.down.from, ...from);
+    return;
+  }
   window.getSelection()?.removeAllRanges();
   $("viewer").focus({ preventScroll: true });
   ui.down.from = from;
@@ -3555,6 +3582,7 @@ function onMouseDown(ev) {
 function dragText(x, y) {
   const d = ui.down;
   if (!d.from[0].isConnected || (!d.moved && Math.hypot(x - d.x, y - d.y) <= 3)) return;
+  if (!d.moved) hideLineAdd();
   d.moved = true;
   const to = caretNear(x, y);
   if (to) window.getSelection().setBaseAndExtent(...d.from, ...to);
@@ -3620,8 +3648,11 @@ function onPointerUp(ev) {
   ui.down = null;
   if (!d) return;
   cancelAnimationFrame(d.roll);
-  if (Math.hypot(ev.clientX - d.x, ev.clientY - d.y) > 3) setTimeout(commentSelection, 0);
-  else setTimeout(() => clickAt(ev), 0);
+  if (d.plus && !d.moved) return; // 点的是“+”
+  if (d.sentence) return void setTimeout(() => commentSentence(ev).catch(fail), 0);
+  if (d.moved || Math.hypot(ev.clientX - d.x, ev.clientY - d.y) > 3) return void setTimeout(commentSelection, 0);
+  if (d.from) pick(d.from);
+  setTimeout(() => clickAt(ev), 0);
 }
 
 /** 公式里拖过的部分：定位到整个公式，框和文字只取拖到的符号。 */
@@ -3655,6 +3686,17 @@ function commentDouble(ev) {
     window.getSelection()?.removeAllRanges();
     openComposer(objectDraft(info, obj));
   } else commentSelection();
+}
+
+/** 三击：鼠标所在的一整句。 */
+async function commentSentence(ev) {
+  const info = pageInfoAt(document.elementFromPoint(ev.clientX, ev.clientY)), pt = info && toPdf(ev, info);
+  if (!info) return;
+  await Promise.all(ui.pages.filter((p) => Math.abs(p.num - info.num) === 1).map(sideLines));
+  const i = info.el.isConnected ? linesOf(info).findIndex((l) => pt[0] >= l.x0 - 2 && pt[0] <= l.x1 + 2 && pt[1] >= l.y0 - 1 && pt[1] <= l.y1 + 1) : -1, d = i < 0 ? null : lineTarget(info, i, pt[0]);
+  if (!d) return;
+  window.getSelection()?.removeAllRanges();
+  writing() ? offerNext(d) : openComposer(d);
 }
 
 /** 单击：只用来选中已有的批注或改动，不打开批注框。 */
@@ -3724,8 +3766,11 @@ function selected() {
   const range = sel.getRangeAt(0);
   const info = pageInfoAt(range.startContainer);
   if (!info) return;
-  const pb = info.el.getBoundingClientRect();
-  const clientRects = [...range.getClientRects()].filter((r) => r.width > 0 && r.height > 0 && r.top < pb.bottom && r.bottom > pb.top);
+  for (const p of ui.pages) if (p.textReady && range.intersectsNode(p.el)) fence(p);
+  pick([range.startContainer, range.startOffset], [range.endContainer, range.endOffset]);
+  const pb = info.el.getBoundingClientRect(), aside = [...info.el.querySelectorAll(".aside")].map((n) => n.getBoundingClientRect());
+  const off = (r) => aside.some((a) => Math.abs(a.left + a.right - r.left - r.right) < 2 && Math.abs(a.top + a.bottom - r.top - r.bottom) < 2);
+  const clientRects = [...range.getClientRects()].filter((r) => r.width > 0 && r.height > 0 && r.top < pb.bottom && r.bottom > pb.top && !off(r));
   const rects = mergeLineRects(clientRects.map((r) => clientRectToPdf(r, pb, info.scale, info.size)));
   const text = sel.toString().replace(/\s+/g, " ").trim();
   if (!rects.length || !text) return;

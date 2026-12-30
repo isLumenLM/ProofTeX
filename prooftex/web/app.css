@@ -220,6 +220,7 @@ main { flex: 1; display: flex; min-height: 0; position: relative; }
 /* 上面会变的变量都在这里截住：传下去的话，比例或栏宽一变，十几页上的每个字都要重算一遍 */
 .page .textLayer { z-index: 2; mix-blend-mode: multiply; --s: 1px; --note-w: 0; --left-w: 0; --side-w: 0; --total-scale-factor: var(--scale-factor); }
 .page .textLayer ::selection { background: rgba(255, 196, 20, .5); }
+.page .textLayer .aside { user-select: none; } /* 页码、页眉、审稿行号 */
 .page .textLayer ::highlight(find) { color: transparent; }
 /* 整层与纸面正片叠底：文字保持黑色，不被底色冲淡 */
 .settled { position: absolute; z-index: 1; background: #888; mix-blend-mode: saturation; pointer-events: none; } .settled.now { animation: w-in .3s ease-out; } /* 灰色没有饱和度：盖住的红绿字只剩明暗 */

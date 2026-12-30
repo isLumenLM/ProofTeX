@@ -28,7 +28,10 @@ function withoutLineNumbers(all) {
     if (c.length < 8) continue;
     c.sort((a, b) => a.y0 - b.y0);
     const step = c[1].text - c[0].text, ok = c.filter((r, k) => k && r.text - c[k - 1].text === step).length;
-    if (step > 0 && ok >= (c.length - 1) * 0.8) c.forEach((r) => drop.add(r.i));
+    if (!(step > 0) || ok < (c.length - 1) * 0.8) continue;
+    c.forEach((r) => drop.add(r.i));
+    const at = c[0], pitch = (c.at(-1).y0 - at.y0) / (c.at(-1).text - at.text); // “1”比别的数字窄，右边缘差一点：按数值推算该在这一列的，也算
+    for (const r of all) if (/^\d{1,4}$/.test(r.text.trim()) && Math.abs(r.x1 - at.x1) < 4 && Math.abs(r.y0 - at.y0 - (r.text - at.text) * pitch) < pitch * 1.5) drop.add(r.i);
   }
   return drop.size ? all.filter((r) => !drop.has(r.i)) : all;
 }
@@ -184,6 +187,30 @@ export function groupLines(items, pageWidth) {
     for (const l of own) { l.left = at ?? l.x0; l.usual = usual; l.gap = Math.max(l.h * 0.9, usual + l.h * 0.4); }
   }
   return out;
+}
+
+const FOLIO = /^\s*(?:[-–—]\s*)?(?:\d{1,4}|[ivxlc]{1,6})(?:\s*[-–—])?\s*$|^\s*(?:page\s+)?\d{1,4}\s*(?:of|\/)\s*\d{1,4}\s*$|^\s*第\s*\d+\s*页/i;
+/** 一页里的页码、页眉、页脚是哪几行。只看最上和最下：带着页码的那一行，或者和别的页（others：各页的行）同一位置上写的一样。
+ *  items 是 groupLines 用的那些片段；kind(l) 为真的是公式、图表，不算。拿不准的都当正文。 */
+export function headFoot(lines, items, others = [], kind = () => false) {
+  const out = new Set(), bare = (l) => l.text.replace(/\d+/g, "").replace(/\s+/g, " ").trim();
+  const row = (ls, bottom) => {
+    const y = ls.reduce((a, l) => (bottom ? Math.max(a, mid(l)) : Math.min(a, mid(l))), bottom ? -Infinity : Infinity);
+    return ls.filter((l) => Math.abs(mid(l) - y) < l.h * 0.6);
+  };
+  const numbered = (l) => { // “2    A. Author”：页码和文字拼成了一行，中间隔得远
+    const p = l.parts.map((i) => items[i]).filter((r) => r.text.trim()), far = (a, b) => b.x0 - a.x1 > l.h * 1.5 && Math.min(a.y1 - a.y0, b.y1 - b.y0) > l.h * 0.75; // 字号差得多的是行号
+    return FOLIO.test(l.text) || (p.length > 1 && ((FOLIO.test(p[0].text) && far(p[0], p[1])) || (FOLIO.test(p.at(-1).text) && far(p.at(-2), p.at(-1)))));
+  };
+  for (const bottom of [false, true]) {
+    const same = new Set(others.flatMap((ls) => (ls.length ? row(ls, bottom).map(bare) : [])).filter((t) => t.length > 3));
+    for (let n = 0; n < 2; n++) { // 页脚有时是两行
+      const rest = lines.filter((l) => !out.has(l)), at = rest.length ? row(rest, bottom) : [];
+      if (!at.length || at.some(kind) || !at.some((l) => numbered(l) || same.has(bare(l)))) break;
+      at.forEach((l) => out.add(l));
+    }
+  }
+  return [...out];
 }
 
 /** 是不是双栏稿：左右两栏各有不少行。lines 可以是好几页的。 */

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { closest, findSentence, groupLines, linkLines, nearestBox, paragraphs, sentenceAt, sentences, sentenceEnds, twoColumns, raised } from "../../prooftex/web/lines.js";
+import { closest, findSentence, groupLines, headFoot, linkLines, nearestBox, paragraphs, sentenceAt, sentences, sentenceEnds, twoColumns, raised } from "../../prooftex/web/lines.js";
 
 const row = (text, y, x0 = 72, x1 = 300, h = 10) => ({ x0, y0: y, x1, y1: y + h, text });
 const cut = (t) => { let a = 0; return sentenceEnds(t).map((e) => { const s = t.slice(a, e).trim(); a = e; return s; }); };
@@ -80,6 +80,11 @@ test("整块缩进的摘要、列表：不会一行就断；列表符号不算�
   const list = [row("• First item wraps over", 100, 82), row("two lines.", 112, 92, 140), row("• Second item", 124, 82, 150), row("• Third item", 136, 82, 150)];
   assert.equal(pick(list, 1), "First item wraps over two lines.");
   assert.equal(pick(list, 2), "Second item");
+});
+
+test("审稿行号里的“1”比别的数字窄，照样去掉", () => {
+  const rows = Array.from({ length: 12 }, (_, i) => [row(`line number ${"abcdefghijkl"[i]} of the text`, 100 + i * 12), row(String(i + 1), 103 + i * 12, 50, i ? 56 : 53, 6)]).flat();
+  assert.ok(groupLines(rows, 372).every((l) => /^line number/.test(l.text)));
 });
 
 test("双倍行距和审稿行号", () => {
@@ -212,6 +217,19 @@ test("缩写后面跟罗马数字、字母编号时不断句；大写字母是�
   assert.equal(cut("Let f be Lipschitz with constant L. Then the bound holds."), 2);
   assert.equal(cut("The method of J. Doe is used."), 1);
   assert.equal(cut("Is it faster? No. In fact it is slower."), 3);
+});
+
+test("页码、页眉、页脚认得出来；正文的首行末行不会误认", () => {
+  const body = [row("Body text begins here", 100), row("and goes on for a while", 112), row("until the last line.", 124)];
+  const off = (rows, others = [], kind) => { const lines = groupLines(rows, 372); return headFoot(lines, rows, others.map((r) => groupLines(r, 372)), kind).map((l) => l.text).sort(); };
+  assert.deepEqual(off([...body, row("12", 700, 180, 190)]), ["12"]);
+  assert.deepEqual(off([...body, row("– iv –", 700, 180, 200)]), ["– iv –"]);
+  assert.deepEqual(off([row("2", 50, 72, 77), row("A. Author and B. Author", 50, 110, 250), ...body]), ["2 A. Author and B. Author"]); // 页码和作者名在同一行
+  assert.deepEqual(off([row("Toy classifiers", 50, 120, 250), ...body, row("7", 700, 180, 185)], [[row("Toy classifiers", 50, 120, 250), row("Another page", 100)]]), ["7", "Toy classifiers"]);
+  assert.deepEqual(off([row("1", 54, 50, 53, 6), row("A Synthetic Title", 50, 120, 250), ...body]), []); // 标题旁边的行号不是页码
+  assert.deepEqual(off(body), []);
+  assert.deepEqual(off(body, [[row("Another first line", 100), row("Another last line", 124)]]), []);
+  assert.deepEqual(off([...body, row("1", 140, 180, 185)], [], (l) => l.text === "1"), []); // 公式里的数字
 });
 
 test("行末的连字符：单词本来就有的保留，排版时断开的去掉", () => {

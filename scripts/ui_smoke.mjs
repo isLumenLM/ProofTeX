@@ -1393,6 +1393,35 @@ async function part3() {
     const s = [...page.querySelectorAll(".textLayer span")].filter((x) => x.textContent.trim().length > 30).map((x) => x.getBoundingClientRect()).sort((a, b) => b.top - a.top)[0];
     return [s.left + 60, s.top + s.height / 2]; })()`);
   await sleep(300);
+  { // 手没那么准的时候
+    await cdp.eval(`(() => { const v = document.getElementById("viewer"); v.scrollTop += 260; })()`); // 两页的交界放到中间
+    await sleep(500);
+    const ends = await cdp.eval(`[1, 2].map((n) => { const all = [...document.querySelectorAll('.page[data-page="' + n + '"] .textLayer span')].filter((x) => x.textContent.trim().length > 30).map((x) => ({ t: x.textContent.trim(), r: x.getBoundingClientRect() })).sort((a, b) => a.r.top - b.r.top), pick = n === 1 ? all.at(-1) : all[0]; return { t: pick.t, x0: pick.r.left, x1: pick.r.right, y: pick.r.top + pick.r.height / 2 }; })`);
+    const [low, high] = ends, bare = (s) => s.replace(/\s+/g, "");
+    const quoted = async (act) => {
+      await act();
+      await cdp.waitFor(`!document.getElementById("composer").hidden`, 3000, "批注框");
+      await sleep(150);
+      const got = await cdp.text("#composer-quote");
+      await cdp.click("#composer-cancel");
+      await cdp.waitFor(`document.getElementById("composer").hidden`, 3000, "取消");
+      await cdp.eval(`getSelection().removeAllRanges()`);
+      return got;
+    };
+    const across = await quoted(() => cdp.drag([low.x0 + 1, low.y], [high.x1 - 1, high.y], 12));
+    check(bare(across).includes(bare(low.t).slice(-14) + bare(high.t).slice(0, 14)), "跨页拖选，页脚的页码不会混进句子里", across);
+    await cdp.mouse("mouseMoved", low.x0 + 60, low.y, 0);
+    await cdp.waitFor(`document.querySelector(".line-add")`, 3000, "行首的“+”");
+    const plus = await cdp.eval(`(() => { const r = document.querySelector(".line-add").getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })()`);
+    const from = await quoted(() => cdp.drag(plus, [low.x1 - 1, low.y], 12));
+    check(bare(from) === bare(low.t), "从行首外面的“+”上起手拖，选中的是这一行", { from, plus });
+    const whole = await quoted(async () => { for (let n = 1; n <= 3; n++) for (const type of ["mousePressed", "mouseReleased"]) await cdp.send("Input.dispatchMouseEvent", { type, x: high.x0 + 60, y: high.y, button: "left", buttons: type === "mousePressed" ? 1 : 0, clickCount: n }); await sleep(300); });
+    check(/^Observation \d+ shows.*here\.$/.test(whole), "三击选中完整的一句，不是排版上的一行", whole);
+    const shift = await quoted(async () => { await cdp.clickAt(low.x0 + 1, low.y); await sleep(600); await cdp.clickAt(low.x1 - 1, low.y, 8); });
+    check(bare(shift) === bare(low.t), "点一下，再按住 Shift 点另一处：选中这中间的字", shift);
+    await cdp.eval(`(() => { document.getElementById("viewer").scrollTop -= 260; })()`);
+    await sleep(400);
+  }
   await cdp.mouse("mouseMoved", ...spot, 0);
   await cdp.waitFor(`document.querySelector(".line-add")`, 3000, "行首的“+”");
   await cdp.click(".line-add");
