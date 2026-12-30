@@ -1822,10 +1822,10 @@ function balloon(c) {
     c.status !== "pending" || asks(c) ? el("div", { class: "b-head" }, badge(c),
       handled(c) && !full ? el("button", { type: "button", class: "b-ok", title: "改得没问题，标为已解决", onclick: () => closeComment(c).catch(fail) }, icon("check"), "确认") : null) : null,
     c.review ? el("div", { class: "rv-from", text: reviewLabel(c.review) }) : null,
-    editing ? null : el("div", { class: "b-body" }, full ? replyButton(c, 0) : null, ...talk(c.body)),
+    ...(editing ? editForm(c) : [el("div", { class: "b-body" }, full ? replyButton(c, 0) : null, ...talk(c.body))]),
     ...(full ? [commentThread(c, true, true)] : [last ? el("div", { class: `b-reply ${last.actor}` }, who(c, last, true), ...talk(last.text)) : null]),
     full && c.review && !editing ? responseBox(c, true) : null,
-    ...(editing ? editForm(c) : full ? commentActions(c) : []));
+    ...(full && !editing ? commentActions(c) : []));
   const pick = () => select(c.id, { scrollList: true, note: true });
   b.addEventListener("click", (ev) => {
     ev.stopPropagation();
@@ -2853,7 +2853,10 @@ function renderComment(c, turn) {
   if (c.change) li.append(diffNode(c.change));
   else if (quote) li.append(el("blockquote", {}, quote === a.selected_text && legible(quote) === quote ? quoteInto(el("span"), quote, startOf(c)?.page || a.page) : el("span", {}, ...printedLike(tidy(legible(quote))))));
   if (a.file && a.locate_status !== "ok" && !closed && !handled(c)) li.append(el("div", { class: "where", text: "这里的原文后来改动过，位置可能不准。" }));
-  if (ui.editing === c.id && !(active && inNote())) { li.append(...editForm(c)); return li; }
+  if (ui.editing === c.id && !(active && inNote())) {
+    li.append(...editForm(c), ...(c.replies.length ? [commentThread(c, false)] : [])); // 就在原处改，往来还在下面
+    return li;
+  }
   li.append(el("div", { class: "body" }, here ? replyButton(c, 0) : null, ...talk(c.body)));
   if (handled(c) && a.note === "rewritten" && !c.change && active) li.append(el("div", { class: "now" }, el("span", { class: "who", text: "现在：" }), ...printedLike(legible(a.source_text || ""))));
   if (c.replies.length) li.append(commentThread(c, here));
@@ -3082,7 +3085,7 @@ function replyForm(c) {
 }
 
 function editForm(c) {
-  const key = `edit:${c.id}`, ta = draftBox(key, c.body, { rows: "3", "aria-label": "修改批注" });
+  const key = `edit:${c.id}`, ta = draftBox(key, c.body, { rows: "1", class: "in-place", "aria-label": "修改批注" });
   const done = () => { ui.editing = null; ui.drafts.delete(key); };
   const save = async () => {
     const body = ta.value.trim();

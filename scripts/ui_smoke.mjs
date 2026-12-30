@@ -302,6 +302,9 @@ async function part1() {
     await cdp.waitFor(`!document.getElementById("btn-back").hidden && document.getElementById("page-input").value === "2"`, 5000, "点引用跳过去");
     await sleep(500);
     const went = [await top(), await text("#btn-back"), await cdp.eval(`document.getElementById("peek").hidden && document.getElementById("composer").hidden`)];
+    await cdp.eval(`document.getElementById("viewer").scrollTop = 0`);
+    await sleep(300);
+    check(await text("#btn-back") === "返回", "自己滚回了出发的那一页，返回按钮不写“第 1 页”");
     await cdp.click("#btn-back");
     await cdp.waitFor(`document.getElementById("btn-back").hidden`, 5000, "回到刚才的位置");
     await sleep(700);
@@ -677,8 +680,12 @@ async function part1() {
   check(wordsWas.length && wordsWas[0].every((v, i) => Math.abs(v - wordsNow[0][i]) <= 1), "点便签本身：在原地展开，批注的字不挪位", { wordsWas, wordsNow });
   const desk = await cdp.eval(`({ note: [...document.querySelectorAll('${N2} .actions button')].map((b) => b.textContent), list: document.querySelectorAll('#comment-list .item[data-id="C002"] :is(textarea, .actions button, .re-btn)').length, open: ${SIDE} })`);
   check(desk.open && ["回复", "解决", "编辑", "删除"].every((t) => desk.note.includes(t)) && desk.list === 0, "右侧列表开着时，点便签也能在便签里回复、解决、编辑、删除", desk);
+  const bodyAt = await cdp.eval(`(() => { const r = document.createRange(), b = document.querySelector('${N2} .b-body'); r.selectNodeContents([...b.childNodes].find((n) => n.nodeType === 3)); const q = r.getClientRects()[0]; return [q.left, q.top + q.height / 2]; })()`);
   await cdp.eval(`[...document.querySelectorAll('${N2} .actions button')].find((b) => b.textContent === "编辑").click()`);
   check(await cdp.eval(`document.activeElement?.dataset?.draft === "edit:C002" && !!document.activeElement.closest('${N2}') && document.querySelectorAll('[data-draft="edit:C002"]').length === 1`), "在便签里编辑，光标就在便签里");
+  await sleep(400);
+  const editAt = await cdp.eval(`(() => { const t = document.querySelector('${N2} textarea.in-place'), r = t.getBoundingClientRect(), s = getComputedStyle(t); return [r.left + parseFloat(s.borderLeftWidth) + parseFloat(s.paddingLeft), r.top + parseFloat(s.borderTopWidth) + parseFloat(s.paddingTop) + parseFloat(s.lineHeight) / 2, r.bottom <= document.querySelector('${N2} .thread').getBoundingClientRect().top]; })()`);
+  check(Math.abs(bodyAt[0] - editAt[0]) <= 1.5 && Math.abs(bodyAt[1] - editAt[1]) <= 2 && editAt[2], "编辑批注就在原话的位置上改，字不挪动，往来留在下面", { bodyAt, editAt });
   await cdp.shot("06f-note-with-list");
   await cdp.key("Escape");
   await cdp.waitFor(`!document.querySelector('[data-draft="edit:C002"]')`, 3000, "取消编辑");
