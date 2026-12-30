@@ -782,6 +782,7 @@ async function part1() {
   await cdp.waitFor(`!document.getElementById("editor").hidden`, 5000, "源码编辑框");
   check((await cdp.eval(`document.getElementById("editor-text").value`)).includes("both synthetic datasets"), "从 PDF 选区直接打开对应源码", { ...chosen, drag: [s2.start, s2.end].map((x) => x.map(Math.round)) });
   await cdp.shot("08-editor");
+  check(await cdp.eval(`document.getElementById("editor").getBoundingClientRect().right <= document.getElementById("ruler").getBoundingClientRect().left`), "改源码的框不压在滚动条旁的位置图上");
   {
     const now = () => cdp.eval(`(() => { const t = document.getElementById("editor-text"), p = document.getElementById("editor-ink"); return { same: p.textContent.replace("\u200b", "") === t.value, high: Math.abs(t.offsetHeight - p.offsetHeight) + Math.max(0, t.scrollHeight - t.offsetHeight), said: [...(CSS.highlights.get("editor-said") || [])].map(String).join(""), bad: p.querySelectorAll(".bad").length, error: document.getElementById("editor-error").textContent }; })()`);
     const a = await now();
@@ -1444,8 +1445,17 @@ async function part3() {
   const asked = cli("comments", "list").comments.map((c) => c.id).sort().at(-1);
   spawnSync(PY, ["-B", "-m", "prooftex", "reply", asked, "原句不够明确。", "--agent", "Codex", "--project", PAPER], { cwd: REPO, env, encoding: "utf-8" });
   await cdp.waitFor(`document.querySelector("#chg-pop .thread")?.textContent.includes("原句不够明确")`, 12000, "回复出现在小窗里");
-  check(true, "AI 的回复直接出现在开着的小窗里");
+  check(await cdp.eval(`document.getElementById("toast").hidden || !document.getElementById("toast-text").textContent.includes("回复了")`), "AI 的回复直接出现在开着的小窗里，不再弹提示");
   await cdp.shot("16b-comment-on-page");
+  {
+    const note = `getComputedStyle(document.querySelector('.balloon[data-id="${asked}"]')).visibility`, open = await cdp.eval(note);
+    await cdp.key("Escape");
+    await cdp.waitFor(`document.getElementById("chg-pop").hidden`, 3000, "收起纸条");
+    const shut = await cdp.eval(note);
+    for (let i = 0; i < 4 && await cdp.eval(`document.getElementById("chg-pop").hidden`); i++) { await cdp.key("j"); await sleep(400); }
+    await cdp.waitFor(`!document.getElementById("chg-pop").hidden && ${note} === "hidden"`, 4000, "再打开");
+    check(open === "hidden" && shut === "visible", "评论写在打开的纸条里时，旁边不再重复一张便签；收起后便签回来", [open, shut]);
+  }
   cli("author", "resolve", asked);
 
   step("提示不盖住便签；深色页面");

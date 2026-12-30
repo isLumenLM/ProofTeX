@@ -18,6 +18,7 @@ from pathlib import Path, PurePosixPath
 
 from prooftex.db import connect, get_blob, now
 from prooftex.errors import ProofTeXError
+from prooftex.files import settle
 from prooftex.paths import app_home, project_data_dir
 
 MAX_SCAN_FILES = 2000
@@ -378,4 +379,4 @@ def _save_recent(items: list[dict]) -> None:
     f.parent.mkdir(parents=True, exist_ok=True)
     tmp = f.with_suffix(".tmp")
     tmp.write_text(json.dumps(items[:200], ensure_ascii=False, indent=1), encoding="utf-8")
-    os.replace(tmp, f)
+    settle(tmp, f)

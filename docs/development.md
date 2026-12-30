@@ -10,6 +10,7 @@
 | `prooftex/remote.py` | 隔离环境或另一台电脑里的 AI 经 ssh 使用 |
 | `prooftex/prompt.py` | 给 AI 的任务说明：批注、原文、位置、规则 |
 | `prooftex/edit.py`、`patch.py` | 撤回修改、直接改源码、撤销；写入前检查冲突 |
+| `prooftex/files.py` | 把写好的文件换到位；被别的程序占用时等一等再试 |
 | `prooftex/markup.py` | 修订稿：用 latexdiff 把修改排进正文，并把行号对应回稿件 |
 | `prooftex/versions.py`、`vcs.py` | git 版本、对比、批注的去向 |
 | `prooftex/service.py`、`db.py` | 项目、编译、批注；每份稿件一个 SQLite 数据库 |

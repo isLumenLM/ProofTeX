@@ -980,6 +980,7 @@ function updatePageLabel() {
   const info = currentPage(), put = (id, key, x) => { if ($(id)[key] !== x) $(id)[key] = x; }; // 没变就不写：写了又量，每一帧都要重排
   showSection(info);
   if (document.activeElement !== $("page-input")) put("page-input", "value", String(info?.num ?? 1));
+  if (!$("btn-back").hidden) put("back-label", "textContent", backText()); // 自己滚回了那一页，也不再写“第几页”
   put("page-total", "textContent", `/ ${ui.pages.length} 页`);
 }
 
@@ -1135,10 +1136,13 @@ function depart(to, mark = null) {
   showBack();
 }
 
+/** 要回去的就在眼前这一页时，写“第 1 页”看不出是去哪。 */
+const backText = () => (history.state.same || history.state.from === currentPage()?.num ? "返回" : `第 ${history.state.from} 页`);
+
 function showBack() {
   const s = history.state, on = !!s?.from && s.root === ui.projectRoot;
   $("btn-back").hidden = !on;
-  if (on) $("back-label").textContent = s.same ? "返回" : `第 ${s.from} 页`; // 同一页里跳的，写“第 1 页”看不出是去哪
+  if (on) $("back-label").textContent = backText();
   align();
 }
 
@@ -1894,6 +1898,7 @@ function fillNotes(info, seen = false) {
     side.append(n);
     vanish(n);
   }
+  muffle(info);
   refocus();
 }
 
@@ -2014,11 +2019,12 @@ function inkEdge(info) {
 }
 
 /** 写批注、看修改的纸条放在页边，和选中的那一行同高，正文一个字都不挡；页边放不下才落到文字下面。 */
+const RULED = 22; // 右边留给滚动条旁的位置图，纸条不压在上面
 function placeSlip(pop, info, rects, width) {
   const v = $("viewer"), vb = v.getBoundingClientRect(), pb = info.el.getBoundingClientRect(), s = info.scale, [ink0, ink1] = inkEdge(info);
   const r = rects.reduce((a, b) => (b[1] < a[1] ? b : a)), left = onLeft(info, r), far = Math.max(r[2], ink1);
-  const [from, to] = left ? [vb.left + 12, pb.left + ink0 * s - 14] : [pb.left + far * s + 14, vb.left + v.clientWidth - 12];
-  const w = Math.min(width, to - from), beside = w >= 300;
+  const [from, to] = left ? [vb.left + 12, pb.left + ink0 * s - 14] : [pb.left + far * s + 14, vb.left + v.clientWidth - RULED];
+  const w = Math.min(width, to - from), beside = w >= 290;
   pop.classList.toggle("beside", beside);
   if (!beside) { dropSlip(pop); placePop(pop, info, rects, width); return; }
   const x = left ? Math.max(from, Math.min(to - w, pb.left - 26 - w)) : Math.min(to - w, Math.max(from, pb.right + 26));
@@ -2062,7 +2068,7 @@ function placePop(pop, info, rects, maxWidth) {
   const left = pb.left - vb.left + viewer.scrollLeft + Math.min(...rects.map((r) => r[0])) * info.scale;
   pop.style.width = `${width}px`;
   pop.style.top = `${pb.top - vb.top + viewer.scrollTop + Math.max(...rects.map((r) => r[3])) * info.scale + 10}px`;
-  pop.style.left = `${Math.min(Math.max(left, viewer.scrollLeft + 8), viewer.scrollLeft + viewer.clientWidth - width - 8)}px`;
+  pop.style.left = `${Math.min(Math.max(left, viewer.scrollLeft + 8), viewer.scrollLeft + viewer.clientWidth - width - (width < viewer.clientWidth - 40 ? RULED : 8))}px`;
 }
 
 function revealPop(pop) {
@@ -2075,22 +2081,30 @@ function showChangePop(h, info, reveal = true) {
   const pop = $("chg-pop"), pos = posOf(h).find((p) => p.page === info?.num);
   if (!pos?.rects.length) return;
   // 修订已经排在正文里时不重复改前改后，只给按钮和修改的缘由
-  const refocus = focusMark(), talk = sideHidden() ? changeThread(h, changeComments(hunks()).get(h.id)) : null; // 右侧开着时，讨论在那边
+  const said = sideHidden() ? changeComments(hunks()).get(h.id) : [], refocus = focusMark(), talk = sideHidden() ? changeThread(h, said) : null; // 右侧开着时，讨论在那边
   const asking = !!talk?.querySelector("textarea"), beside = (c) => ui.margins && showNotes() && info.exact?.has(c.id) && !info.away.has(c.id); // 批注的便签就在旁边，不用再写一遍
   // 修订稿的表格里只排新的内容，旧的在这里看
   const [from, to] = h.new_lines || [], inTable = ui.objects.some((o) => o.kind === "table" && o.file === h.file && from <= o.line_end && Math.max(from, to) >= o.line_start);
   pop.replaceChildren(...[factsLine(h)].filter(Boolean), ...(ui.view && !inTable ? [] : [diffNode(h)]), ...changeReasons(hunks()).get(h.id).filter((c) => !beside(c)).map((c) => reasonLine(c, true)), el("div", { class: "row" }, ...changeButtons(h), el("span", { class: "grow" }),
     asking ? null : commentButton(h)), ...(talk?.children.length ? [talk] : []));
   pop.hidden = false;
-  ui.pop = { id: h.id, num: info.num, rects: pos.rects, width: 340 };
+  ui.pop = { id: h.id, num: info.num, rects: pos.rects, width: 340, said: new Set(said.map((c) => c.id)) };
+  muffle(info);
   refocus();
   placeSlip(pop, info, pos.rects, 340);
   if (reveal && ui.slip?.pop !== pop) revealPop(pop);
 }
 
+/** 对这处修改的评论已经写在纸条里：旁边那张便签先隐去，不说两遍。 */
+function muffle(info) {
+  const said = !$("chg-pop").hidden && ui.pop?.num === info.num ? ui.pop.said : null;
+  for (const n of info.row.querySelectorAll(".balloon, .leader")) n.classList.toggle("told", !!said?.has(n.dataset.id));
+}
+
 function hideChangePop() {
   if ($("chg-pop").hidden) return;
   $("chg-pop").hidden = true;
+  for (const n of document.querySelectorAll("#pages .told")) n.classList.remove("told");
   dropSlip($("chg-pop"));
   setTimeout(catchUp, 0);
 }
@@ -2492,11 +2506,21 @@ async function openAiSetup() {
   $("ai-dialog").showModal();
 }
 
+/** 这条批注正展开在眼前：回复会直接出现在那里，不用再提示。 */
+function facing(id) {
+  if (document.hidden) return false;
+  if (!$("chg-pop").hidden && ui.pop?.said.has(id)) return true;
+  return ui.active === id && [...document.querySelectorAll(`.balloon.active[data-id="${id}"], #comment-list .item.active[data-id="${id}"]`)].some((n) => {
+    const b = n.getBoundingClientRect(), v = $("viewer").getBoundingClientRect();
+    return b.height && b.bottom > v.top + 24 && b.bottom < innerHeight + 8 && b.left < innerWidth;
+  });
+}
+
 /** AI 随时可能用命令行回复：有新回复时提示一声。 */
 function noticeReplies(before) {
   if (!before) return;
   const old = new Map(before.map((c) => [c.id, c.replies.length]));
-  const fresh = comments().filter((c) => old.has(c.id) && c.replies.length > old.get(c.id) && c.replies.at(-1).actor === "agent");
+  const fresh = comments().filter((c) => old.has(c.id) && c.replies.length > old.get(c.id) && c.replies.at(-1).actor === "agent" && !facing(c.id));
   if (!fresh.length) return;
   const last = fresh[0].replies.at(-1), ids = fresh.map((c) => c.id);
   const go = () => { // 几条就一条条看过去，看完最后一条才收起

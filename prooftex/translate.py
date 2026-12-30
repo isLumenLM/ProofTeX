@@ -22,6 +22,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from prooftex.errors import ProofTeXError
+from prooftex.files import settle
 from prooftex.paths import app_home
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -166,7 +167,7 @@ def _write(f: Path, d: dict) -> None:
     tmp = f.with_suffix(".tmp")
     with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as h:
         json.dump(d, h, ensure_ascii=False, indent=1)
-    os.replace(tmp, f)
+    settle(tmp, f)
 
 
 def _effort(v) -> str:

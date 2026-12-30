@@ -12,6 +12,7 @@ from pathlib import Path
 from prooftex import patch, vcs, versions
 from prooftex.db import get_blob, put_blob
 from prooftex.errors import ProofTeXError
+from prooftex.files import settle, why
 
 MAX_LINES = 400
 KEEP_EDITS = 50  # 能往回撤销多少步
@@ -45,19 +46,30 @@ def _write_all(p, changes: dict[str, bytes | None], action: str) -> None:
     for rel in changes:
         f = _resolve(p, rel)
         before[rel] = f.read_bytes() if f.is_file() else None
-    done = []
-    try:
-        for rel, data in changes.items():
-            done.append(rel)
-            _put(_resolve(p, rel), data)
-    except OSError as e:
-        for rel in done:
-            _put(_resolve(p, rel), before[rel])
-        raise ProofTeXError("write_failed", f"写入失败，稿件未改动：{e}") from None
+    _put_all(p, changes, before)
     rec = [{"file": r, "before": put_blob(p.conn, before[r]) if before[r] is not None else None,
             "after": put_blob(p.conn, d) if d is not None else None} for r, d in changes.items()]
     p._set_meta("last_edit", json.dumps([*_edits(p), rec][-KEEP_EDITS:], ensure_ascii=False))
     p._event("author", action, payload={"files": list(changes)})
+
+
+def _put_all(p, changes: dict[str, bytes | None], before: dict[str, bytes | None]) -> None:
+    """要么都写成，要么都不变。"""
+    done = []
+    for rel, data in changes.items():
+        f = _resolve(p, rel)
+        try:
+            _put(f, data)
+        except OSError as e:
+            left = []
+            for r in done:
+                try:
+                    _put(_resolve(p, r), before[r])
+                except OSError:
+                    left.append(r)
+            tail = f"。{'、'.join(left)} 已经改了，没能退回去" if left else ""
+            raise ProofTeXError("write_failed", f"没有保存：{why(e, f)}{tail}") from None
+        done.append(rel)
 
 
 def _edits(p) -> list[list[dict]]:
@@ -78,7 +90,7 @@ def _put(f: Path, data: bytes | None) -> None:
             os.chmod(tmp, f.stat().st_mode & 0o777)
         except OSError:  # 有的共享目录不允许改权限
             pass
-    os.replace(tmp, f)
+    settle(tmp, f)
 
 
 def undo(p) -> dict:
@@ -87,14 +99,16 @@ def undo(p) -> dict:
     if not past:
         raise ProofTeXError("nothing_to_undo", "没有可撤销的操作")
     rec = past.pop()
+    now_all, back = {}, {}
     for r in rec:
         f = _resolve(p, r["file"])
         now = f.read_bytes() if f.is_file() else None
         want = get_blob(p.conn, r["after"]) if r["after"] else None
         if now != want:
             raise ProofTeXError("conflict", f"{r['file']} 之后又改过，不能自动撤销")
-    for r in rec:
-        _put(_resolve(p, r["file"]), get_blob(p.conn, r["before"]) if r["before"] else None)
+        now_all[r["file"]] = now
+        back[r["file"]] = get_blob(p.conn, r["before"]) if r["before"] else None
+    _put_all(p, back, now_all)
     p._set_meta("last_edit", json.dumps(past, ensure_ascii=False))
     return {"files": [r["file"] for r in rec]}
 
