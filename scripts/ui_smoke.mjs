@@ -141,6 +141,8 @@ class CDP {
     await this.eval(`document.querySelector(${JSON.stringify(selector)}).focus()`);
     await this.send("Input.insertText", { text });
   }
+  /** 输入法正在组字：text 是还没变成汉字的拼音；接着 Input.insertText 就是选好了字。 */
+  compose(text) { return this.send("Input.imeSetComposition", { text, selectionStart: text.length, selectionEnd: text.length }); }
 }
 
 async function startServer(args = ["--project", PAPER], port = PORT, extra = {}) {
@@ -598,6 +600,13 @@ async function part1() {
     };
     const the = await seek("the"), none = await seek("zzzz");
     check([...the.now, ...the.all].length > 3 && [...the.now, ...the.all].every((x) => x.toLowerCase() === "the") && the.ruler > 1 && none.n === "没有找到" && !none.ruler, "查找不跨过空格拼出词来，滚动条旁标出每一处", { the, none });
+    const look = () => cdp.eval(`[document.getElementById("find-count").textContent, Math.round(document.getElementById("viewer").scrollTop)]`), was = await look(), mid = [];
+    await cdp.eval(`document.getElementById("find-text").select()`);
+    for (const t of ["s", "sh", "shu ju"]) { await cdp.compose(t); await sleep(350); mid.push(await look()); }
+    await cdp.send("Input.insertText", { text: "数据" });
+    await sleep(600);
+    const done = await look();
+    check(mid.every((x) => x.join() === was.join()) && /^\d+ \/ \d+$/.test(done[0]), "用拼音查找：选好字才去找，论文不跟着半截拼音乱跳", { was, mid, done });
     const fit = await cdp.eval(`(() => { const all = [...document.querySelectorAll(".page .textLayer span")].filter((s) => s.textContent.trim().split(" ").length > 4); return [all.length, all.filter((s) => /g_d\\d+_f\\d+/.test(s.style.fontFamily) && s.style.wordSpacing).length]; })()`);
     check(fit[0] > 5 && fit[1] >= fit[0] * 0.8, "选字的一层用论文自己的字体排，空隙只分给空格", fit);
   }
@@ -628,7 +637,10 @@ async function part1() {
   await cdp.eval(`document.getElementById("show-closed").click()`);
   await sleep(300);
   check(await cdp.eval(`(() => { const t = document.activeElement; return t.value === "先写半句" && !!t.closest('.balloon[data-id="C002"]'); })()`), "页面标记刷新时，便签里正在写的内容和光标都还在");
+  await cdp.compose("zai bu");
   await cdp.eval(`document.getElementById("show-closed").click()`);
+  await sleep(300);
+  check(await cdp.eval(`document.activeElement.value === "先写半句zai bu"`), "拼音打到一半时界面刷新，不打断输入");
   await cdp.send("Input.insertText", { text: "，再补半句" });
   await cdp.shot("06d-note-reply");
   await cdp.click('.balloon[data-id="C002"] button.primary');
@@ -794,7 +806,11 @@ async function part1() {
     const now = () => cdp.eval(`(() => { const t = document.getElementById("editor-text"), p = document.getElementById("editor-ink"); return { same: p.textContent.replace("\u200b", "") === t.value, high: Math.abs(t.offsetHeight - p.offsetHeight) + Math.max(0, t.scrollHeight - t.offsetHeight), said: [...(CSS.highlights.get("editor-said") || [])].map(String).join(""), bad: p.querySelectorAll(".bad").length, error: document.getElementById("editor-error").textContent }; })()`);
     const a = await now();
     check(a.same && a.high < 2 && a.said && !a.bad && !a.error, "源码框：上色的一层和输入的字对齐，衬出刚才选中的字", a);
+    await cdp.compose("mei xie");
+    const ime = await cdp.eval(`[[...(CSS.highlights.get("editor-ime") || [])].map(String).join(""), getComputedStyle(document.getElementById("editor-ink")).zIndex, document.getElementById("editor-ink").textContent.includes("mei xie")]`);
+    check(ime.join() === "mei xie,1,true", "源码框里打拼音，正在组的字看得见，下面画着线", ime);
     await cdp.send("Input.insertText", { text: "\\emph{没写完 " });
+    check(await cdp.eval(`!CSS.highlights.has("editor-ime") && !document.getElementById("editor-text").value.includes("mei xie")`), "选好了字，线就收起来");
     const b = await now();
     check(b.same && b.high < 2 && !b.said && b.bad === 1 && b.error.includes("没有配对"), "少了右花括号，当场标出来", b);
     await cdp.key("Escape", "Escape");

@@ -2414,13 +2414,26 @@ function paintEditor() {
   $("editor-error").textContent = bad && !($("editor-note").textContent && $("editor-text").value === ui.edit.text) ? `有 ${bad} 个花括号没有配对` : "";
 }
 
-/** 源码框里第 from 到 to 个字符，滚到看得见的地方。 */
-function rangeInEditor(from, to) {
-  const box = $("editor-code"), r = document.createRange(), walk = document.createTreeWalker($("editor-ink"), NodeFilter.SHOW_TEXT);
+/** 源码框里第 from 到 to 个字符。 */
+function spanInEditor(from, to) {
+  const r = document.createRange(), walk = document.createTreeWalker($("editor-ink"), NodeFilter.SHOW_TEXT);
   const seek = (k) => { walk.currentNode = walk.root; let at = 0; while (walk.nextNode()) { const n = walk.currentNode.data.length; if (k <= at + n) return [walk.currentNode, k - at]; at += n; } return [$("editor-ink"), 0]; };
   r.setEnd(...seek(to));
   r.setStart(...seek(from));
-  const y = r.getBoundingClientRect().top - box.getBoundingClientRect().top;
+  return r;
+}
+/** 输入法正在组的字：画线标出来。输入框自己的字是透明的，它画的线看不见。 */
+function inkComposing(ev) {
+  const ta = $("editor-text");
+  if (ev.type === "compositionstart") ui.imeAt = ta.selectionStart;
+  if (window.Highlight) CSS.highlights.delete("editor-ime");
+  if (ev.type !== "input") return;
+  paintEditor();
+  if (ev.isComposing && ev.data && window.Highlight) CSS.highlights.set("editor-ime", new Highlight(spanInEditor(ui.imeAt, ui.imeAt + ev.data.length)));
+}
+/** 源码框里的这几个字符，滚到看得见的地方。 */
+function rangeInEditor(from, to) {
+  const box = $("editor-code"), r = spanInEditor(from, to), y = r.getBoundingClientRect().top - box.getBoundingClientRect().top;
   if (y < 0 || y > box.clientHeight - 60) box.scrollTop += y - box.clientHeight / 3;
   return r;
 }
@@ -4730,6 +4743,8 @@ function focusReply(c) {
 
 // ---------- 启动 ----------
 const on = (id, type, fn) => $(id).addEventListener(type, fn);
+/** 边打边找的输入框：拼音还没变成字，不拿半截拼音去找。 */
+const typed = (id, fn) => { on(id, "input", (ev) => { if (!ev.isComposing) fn(); }); on(id, "compositionend", fn); };
 on("btn-build", "click", () => { ui.autoTries = 0; build(); });
 on("tab-comments", "click", () => setTab("comments"));
 on("tab-changes", "click", () => setTab("changes"));
@@ -4782,7 +4797,7 @@ on("btn-project", "click", () => (ui.state?.project ? togglePapers() : openProje
 on("pm-open", "click", () => { togglePapers(false); openProjectDialog().catch(projectError); });
 on("pm-all", "click", () => openPapers().catch(papersError));
 on("w-all", "click", () => openPapers().catch(papersError));
-on("pm-find", "input", () => renderPaperMenu());
+typed("pm-find", () => renderPaperMenu());
 on("paper-menu", "keydown", paperKeys);
 on("papers-open", "click", () => { $("papers-dialog").close(); openProjectDialog().catch(projectError); });
 window.addEventListener("pagehide", savePos);
@@ -4791,11 +4806,11 @@ on("w-zip", "click", () => openProjectDialog("zip-section").catch(projectError))
 on("w-sample", "click", openSample);
 on("btn-sample", "click", openSample);
 on("btn-open", "click", () => openFolder($("open-path").value));
-on("open-path", "keydown", (ev) => { if (ev.key === "Enter") openFolder($("open-path").value); });
+on("open-path", "keydown", (ev) => { if (ev.key === "Enter" && !ev.isComposing) openFolder($("open-path").value); });
 on("btn-import", "click", importZip);
 on("btn-save-config", "click", saveConfig);
 on("btn-extra-add", "click", addExtra);
-on("extra-add", "keydown", (ev) => { if (ev.key === "Enter") addExtra(); });
+on("extra-add", "keydown", (ev) => { if (ev.key === "Enter" && !ev.isComposing) addExtra(); });
 on("btn-trust", "click", trustRc);
 on("auto-build", "change", () => store.set("autoBuild", $("auto-build").checked));
 on("zoom-label", "click", () => zoom(0));
@@ -4843,7 +4858,7 @@ on("composer-cancel", "click", () => dismissComposer());
 on("composer-edit", "click", openEditor);
 submitKeys($("composer-body"), saveComposer, dismissComposer);
 on("editor", "submit", saveEditor);
-on("editor-text", "input", paintEditor);
+for (const t of ["compositionstart", "input", "compositionend"]) on("editor-text", t, inkComposing);
 on("editor-cancel", "click", cancelEditor);
 submitKeys($("editor-text"), saveEditor, cancelEditor);
 on("btn-general", "click", openGeneral);
@@ -4921,9 +4936,9 @@ on("btn-find", "click", openFind);
 on("find-close", "click", closeFind);
 on("find-prev", "click", () => stepFind(-1));
 on("find-bar", "submit", (ev) => { ev.preventDefault(); stepFind(1); });
-on("find-text", "keydown", (ev) => { if (ev.key === "Enter" && ev.shiftKey) { ev.preventDefault(); stepFind(-1); } });
+on("find-text", "keydown", (ev) => { if (ev.key === "Enter" && ev.shiftKey && !ev.isComposing) { ev.preventDefault(); stepFind(-1); } });
 let findTimer = null;
-on("find-text", "input", () => { clearTimeout(findTimer); findTimer = setTimeout(() => runSearch().catch(fail), 200); });
+typed("find-text", () => { clearTimeout(findTimer); findTimer = setTimeout(() => runSearch().catch(fail), 200); });
 on("btn-reload", "click", () => location.reload());
 
 let resizeTimer = null;

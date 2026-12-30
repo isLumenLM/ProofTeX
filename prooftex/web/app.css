@@ -708,6 +708,8 @@ button.sec-go:hover:not(:disabled) { background: none; color: var(--ink); }
 #editor-ink, #editor-text { grid-area: 1 / 1; width: 100%; margin: 0; padding: 9px 12px; border: 0; font: 13.5px/1.7 var(--mono); letter-spacing: 0; tab-size: 4; white-space: pre-wrap; overflow-wrap: break-word; }
 #editor-text { overflow: hidden; resize: none; background: none; color: transparent; caret-color: var(--text); }
 #editor-text:focus { box-shadow: none; }
+#editor-ink { position: relative; z-index: 1; pointer-events: none; } /* 看得见的字在上：选区和输入法的底色都衬在字下面 */
+::highlight(editor-ime) { text-decoration: underline 1px var(--text); }
 ::highlight(editor-said) { background: color-mix(in srgb, var(--hi) 30%, transparent); }
 #editor-ink i { font-style: normal; color: var(--muted); }
 #editor-ink i.note { color: var(--faint); opacity: .8; }
